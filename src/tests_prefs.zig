@@ -1,5 +1,4 @@
-//! Issues #8, #9 and #10 through the Tester: the panel's first frame on
-//! the Mac, searches sent to the browser, and the two Settings rows.
+//! Panel first-frame stability, Settings controls, System Settings panes, and scrolling.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
@@ -7,9 +6,8 @@ const Index = @import("apps.zig").Index;
 const view = @import("view.zig");
 const settings_view = @import("settings_view.zig");
 const tests = @import("tests.zig");
-const suggest = @import("suggest.zig");
 const mac = @import("builtin").os.tag == .macos;
-const placeholder = "Search apps, do math, ask Grok…";
+const placeholder = "Search apps, do math…";
 
 /// Where the field's placeholder is in the first frame after the panel
 /// shows, and once it has settled.
@@ -41,41 +39,7 @@ test "on the Mac the panel's first frame is where it settles (issue #9)" {
     try std.testing.expect(own[0].y < own[1].y);
 }
 
-fn findRow(t: *ui.Tester, s: *view.Nanolight, words: []const u8) void {
-    tests.press(t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = words } });
-    while (s.res.rows[s.sel].kind != .search_web) _ = t.shortcut(.{ .key = ui.Shortcut.down });
-}
-
-test "searches can open in the browser, ⌘↩ showing them in the panel (issue #10)" {
-    const gpa = std.testing.allocator;
-    var ix: Index = .init(gpa);
-    defer ix.deinit();
-    try ix.add("Safari", "/Applications/Safari.app");
-    var web: tests.Web = .{};
-    var s: view.Nanolight = .{ .index = &ix, .searches_out = true };
-    defer s.query.deinit();
-    s.host = web.host();
-    s.reveal();
-    var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
-    defer t.deinit();
-    t.settle(1);
-    // Return: the browser, and the panel goes.
-    findRow(&t, &s, "pizza");
-    tests.press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=pizza", web.probe.opened[0..web.probe.opened_len]);
-    try std.testing.expect(web.probe.hidden and web.page_len == null and !s.previewing);
-    // ⌘↩: the page in the panel, which stays.
-    web.probe = .{};
-    s.reveal();
-    t.settle(1);
-    findRow(&t, &s, "pasta");
-    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=pasta", web.page[0..web.page_len.?]);
-    try std.testing.expect(!web.probe.hidden and web.probe.opened_len == 0 and s.previewing);
-}
-
-test "Settings hides the menu bar icon and sends searches out (issues #8, #10)" {
+test "Settings hides the menu bar icon and stays inside the window (issue #8)" {
     if (!mac) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var ix: Index = .init(gpa);
@@ -93,14 +57,9 @@ test "Settings hides the menu bar icon and sends searches out (issues #8, #10)" 
     try t.clickText("Show in Menu Bar");
     t.settle(1);
     try std.testing.expect(!prefs.menu_bar_on);
-    try t.clickText("Open Searches in Browser");
-    t.settle(1);
-    try std.testing.expect(s.searches_out and prefs.searches_out.?);
-    // Twice more each: back as they were.
     try t.clickText("Show in Menu Bar");
-    try t.clickText("Open Searches in Browser");
     t.settle(1);
-    try std.testing.expect(prefs.menu_bar_on and !s.searches_out and !prefs.searches_out.?);
+    try std.testing.expect(prefs.menu_bar_on);
     // The rows fit: the last one is inside Settings, Settings in the window.
     const quit = t.findText("Quit Nanoliter").?;
     try std.testing.expect(quit.y + quit.h <= settings_view.height);
@@ -151,10 +110,11 @@ test "System Settings' panes open from the panel, which stays in its window (#12
         var buf: [64]u8 = undefined;
         try ix.add(n, try std.fmt.bufPrint(&buf, "/Applications/{s}.app", .{n}));
     }
-    var web: tests.Web = .{};
+    var prefs: tests.Prefs = .{};
+    prefs.init();
     var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
-    s.host = web.host();
+    s.host = prefs.host();
     s.reveal();
     var t: ui.Tester = undefined;
     try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
@@ -164,16 +124,10 @@ test "System Settings' panes open from the panel, which stays in its window (#12
     try std.testing.expect(t.hasText("Login Items & Extensions"));
     try std.testing.expect(t.hasText("Open in System Settings"));
     tests.press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expectEqualStrings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension", web.probe.opened[0..web.probe.opened_len]);
-    try std.testing.expect(web.probe.hidden);
-    // Every app row, a pane, and Google's completions: the longest list
-    // with four sections, its pane in view once the selection reaches it.
+    try std.testing.expectEqualStrings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension", prefs.probe.opened[0..prefs.probe.opened_len]);
+    try std.testing.expect(prefs.probe.hidden);
     s.reveal();
     tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "sound" } });
-    var four: @import("suggest.zig").List = .{};
-    for ([_][]const u8{ "sound 1", "sound 2", "sound 3", "sound 4" }) |w| four.push(w);
-    s.answered("sound", &four);
-    t.settle(1);
     for (0..s.res.n) |_| {
         if (s.res.rows[s.sel].kind == .pane) break;
         _ = t.shortcut(.{ .key = ui.Shortcut.down });
@@ -183,30 +137,33 @@ test "System Settings' panes open from the panel, which stays in its window (#12
     try std.testing.expect(s.height() <= view.max_height);
 }
 
-fn tenApps(ix: *Index) !void {
-    for ([_][]const u8{ "Safari", "Mail", "Maps", "Music", "Notes", "Numbers", "Pages", "Photos", "Calendar", "Calculator" }) |n| {
-        var buf: [64]u8 = undefined;
-        try ix.add(n, try std.fmt.bufPrint(&buf, "/Applications/{s}.app", .{n}));
+fn longList(t: *ui.Tester, s: *view.Nanolight, gpa: std.mem.Allocator) !void {
+    tests.press(t, &.{.{ .insert = "ho" }});
+    var found: @import("files.zig").List = .{ .allocator = gpa };
+    defer found.deinit();
+    for (0..@import("files.zig").max_rows) |i| {
+        var path: [64]u8 = undefined;
+        found.add(try std.fmt.bufPrint(&path, "/tmp/ho-file-{d}.txt", .{i}), false, .{ .score = 1 });
     }
-}
-
-fn fullList(t: *ui.Tester, s: *view.Nanolight) void {
-    tests.press(t, &.{.{ .insert = "a" }});
-    var four: suggest.List = .{};
-    for ([_][]const u8{ "a1", "a2", "a3", "a4" }) |w| four.push(w);
-    s.answered("a", &four);
+    s.filesAnswered("ho", &found);
     t.frame();
 }
 
 test "the panel keeps one height, and a long list shows whole rows" {
+    if (!mac) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var ix: Index = .init(gpa);
     defer ix.deinit();
-    try tenApps(&ix);
-    var web: tests.Web = .{};
-    var s: view.Nanolight = .{ .index = &ix };
+    for ([_][]const u8{ "Home", "Hopper", "Hotspot Shield", "Photos", "Shortcuts", "Photo Booth", "Phone" }) |n| {
+        var buf: [64]u8 = undefined;
+        try ix.add(n, try std.fmt.bufPrint(&buf, "/Applications/{s}.app", .{n}));
+    }
+    var prefs: tests.Prefs = .{};
+    prefs.init();
+    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
     defer s.query.deinit();
-    s.host = web.host();
+    defer s.found.deinit();
+    s.host = prefs.host();
     s.host.?.resize = struct {
         fn f(_: *anyopaque, _: f32) void {}
     }.f;
@@ -219,9 +176,11 @@ test "the panel keeps one height, and a long list shows whole rows" {
     tests.press(&t, &.{.{ .insert = "2+2" }});
     try std.testing.expectEqual(view.rows_height, s.last_h);
     tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward } });
-    fullList(&t, &s);
+    try longList(&t, &s, gpa);
     try std.testing.expectEqual(view.rows_height, s.last_h);
-    const last = "Search X for “a”";
+    try std.testing.expect(s.res.n > 8);
+    const last_entry = s.found.entries[s.res.rows[s.res.n - 1].file];
+    const last = last_entry.name();
     const fold = view.rows_height - view.footer_h;
     // Below the fold it isn't drawn at all, rather than cut in half.
     try std.testing.expect(!t.hasText(last));
@@ -243,21 +202,27 @@ test "the panel keeps one height, and a long list shows whole rows" {
 }
 
 test "a frame shows the state it was built for: nothing is on its way" {
+    if (!mac) return error.SkipZigTest;
     const gpa = std.testing.allocator;
     var ix: Index = .init(gpa);
     defer ix.deinit();
-    try tenApps(&ix);
-    var web: tests.Web = .{};
-    var s: view.Nanolight = .{ .index = &ix };
+    for ([_][]const u8{ "Home", "Hopper", "Hotspot Shield", "Photos", "Shortcuts", "Photo Booth", "Phone" }) |n| {
+        var buf: [64]u8 = undefined;
+        try ix.add(n, try std.fmt.bufPrint(&buf, "/Applications/{s}.app", .{n}));
+    }
+    var prefs: tests.Prefs = .{};
+    prefs.init();
+    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
     defer s.query.deinit();
-    s.host = web.host();
+    defer s.found.deinit();
+    s.host = prefs.host();
     s.reveal();
     var t: ui.Tester = undefined;
     try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.rows_height, .scale = 1 });
     defer t.deinit();
     t.settle(1);
-    fullList(&t, &s);
-    const steps = [_]enum { down, wheel_down, wheel_up, typed, answer, up }{ .down, .wheel_down, .wheel_up, .typed, .answer, .up };
+    try longList(&t, &s, gpa);
+    const steps = [_]enum { down, wheel_down, wheel_up, typed, up }{ .down, .wheel_down, .wheel_up, .typed, .up };
     for (steps) |step| {
         switch (step) {
             .down => {
@@ -266,13 +231,7 @@ test "a frame shows the state it was built for: nothing is on its way" {
             .up => _ = t.shortcut(.{ .key = ui.Shortcut.up }),
             .wheel_down => t.scroll(view.width / 2, 200, -40),
             .wheel_up => t.scroll(view.width / 2, 200, 40),
-            .typed => t.textOps(&.{.{ .insert = "b" }}),
-            .answer => {
-                var said: suggest.List = .{};
-                for ([_][]const u8{ "ab1", "ab2" }) |w| said.push(w);
-                s.answered("ab", &said);
-                t.frame();
-            },
+            .typed => t.textOps(&.{.{ .insert = "m" }}),
         }
         // The frame after the change, against one well after it: below the
         // field, whose caret blinks, they are the same pixels.
@@ -285,92 +244,4 @@ test "a frame shows the state it was built for: nothing is on its way" {
         const from = @as(usize, view.header_h + 1) * now.width * 4;
         try std.testing.expectEqualSlices(u8, later.bytes[from..], now.bytes[from..]);
     }
-}
-
-test "Google's last rows hold their places until it answers" {
-    const gpa = std.testing.allocator;
-    var ix: Index = .init(gpa);
-    defer ix.deinit();
-    try ix.add("Safari", "/Applications/Safari.app");
-    var web: tests.Web = .{};
-    var s: view.Nanolight = .{ .index = &ix };
-    defer s.query.deinit();
-    s.host = web.host();
-    s.reveal();
-    var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height });
-    defer t.deinit();
-    t.settle(1);
-    tests.press(&t, &.{.{ .insert = "liq" }});
-    var said: suggest.List = .{};
-    for ([_][]const u8{ "liquid", "liquid glass" }) |w| said.push(w);
-    s.answered("liq", &said);
-    t.frame();
-    const grok = (t.findText("Ask Grok “liq”") orelse return error.NoRow).y;
-    // A letter neither begins with: asked about, and nothing below moves.
-    tests.press(&t, &.{.{ .insert = "x" }});
-    try std.testing.expectEqualStrings("liqx", web.asked[0..web.asked_len]);
-    try std.testing.expect(t.hasText("liquid glass"));
-    try std.testing.expectEqual(grok, (t.findText("Ask Grok “liqx”") orelse return error.NoRow).y);
-    // The answer replaces them.
-    var more: suggest.List = .{};
-    for ([_][]const u8{ "liqxa", "liqxb" }) |w| more.push(w);
-    s.answered("liqx", &more);
-    t.frame();
-    try std.testing.expect(!t.hasText("liquid glass"));
-    try std.testing.expectEqual(grok, (t.findText("Ask Grok “liqx”") orelse return error.NoRow).y);
-    // Words that are never asked about keep no rows.
-    tests.press(&t, &.{.{ .insert = ".org" }});
-    try std.testing.expectEqual(@as(usize, 0), s.web.n);
-}
-
-test "Ask Claude is off until Settings turns it on, and stays as it was left" {
-    const gpa = std.testing.allocator;
-    var ix: Index = .init(gpa);
-    defer ix.deinit();
-    var mem: nanoui.kv.Memory = .{ .gpa = gpa };
-    defer mem.deinit();
-    var web: tests.Web = .{};
-    var s: view.Nanolight = .{ .index = &ix, .kv = mem.store() };
-    defer s.query.deinit();
-    s.host = web.host();
-    s.reveal();
-    var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
-    defer t.deinit();
-    t.settle(1);
-    try std.testing.expect(!settings_view.loadClaude(mem.store(), gpa));
-
-    tests.press(&t, &.{.{ .insert = "liquid glass" }});
-    try std.testing.expect(!t.containsText("Ask Claude"));
-
-    // On: the row is there at once, and goes where Grok's does.
-    s.openSettings();
-    t.settle(1);
-    try t.clickText("Ask Claude");
-    t.settle(1);
-    // The switch and everything under it fit Settings, on every platform.
-    const quit = t.findText("Quit Nanoliter").?;
-    try std.testing.expect(quit.y + quit.h <= settings_view.height);
-    try std.testing.expect(settings_view.height <= view.max_height);
-    try std.testing.expect(s.claude_on and settings_view.loadClaude(mem.store(), gpa));
-    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
-    t.settle(1);
-    try std.testing.expect(t.containsText("Ask Claude"));
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    tests.press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expectEqualStrings("https://claude.ai/new?q=liquid+glass", web.probe.opened[0..web.probe.opened_len]);
-
-    // Off again: gone, the selection still on a row that exists.
-    s.reveal();
-    s.openSettings();
-    t.settle(1);
-    try t.clickText("Ask Claude");
-    t.settle(1);
-    try std.testing.expect(!s.claude_on and !settings_view.loadClaude(mem.store(), gpa));
-    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
-    t.settle(1);
-    try std.testing.expect(!t.containsText("Ask Claude"));
-    try std.testing.expect(s.sel < s.res.n);
 }

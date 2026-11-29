@@ -14,10 +14,6 @@ pub const SettingsHost = struct {
     record: *const fn (ctx: *anyopaque, on: bool) void,
     /// Whether it opens at login; `set` changes it first.
     login: *const fn (ctx: *anyopaque, set: ?bool) bool,
-    /// Google's suggestions turned on or off in Settings.
-    suggest: *const fn (ctx: *anyopaque, on: bool) void,
-    /// Return sends Google searches to the browser (on) or the panel.
-    searches_out: *const fn (ctx: *anyopaque, on: bool) void,
     /// The panel's tint, chosen in Settings: kept for the next launch.
     theme: *const fn (ctx: *anyopaque, t: Theme) void,
     /// Whether the menu bar icon shows; `set` changes it first.

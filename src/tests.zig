@@ -11,7 +11,6 @@ test {
     _ = @import("calc.zig");
     _ = @import("currency.zig");
     _ = @import("results.zig");
-    _ = @import("suggest.zig");
     _ = @import("promo_camera.zig");
     _ = @import("palette.zig");
     _ = @import("apps.zig");
@@ -26,7 +25,6 @@ test {
     _ = @import("tests_prefs.zig");
     _ = @import("tests_files.zig");
     _ = @import("row_window.zig");
-    _ = @import("answers.zig");
     _ = @import("tests_panel.zig");
     switch (@import("builtin").os.tag) {
         .macos => {
@@ -129,14 +127,17 @@ test "the panel finds, moves, answers and hands off" {
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqualStrings("3072", t.clipboard.items);
 
-    // Anything else: Google, Grok, X.
+    // Anything else: no web, AI, or browser fallback rows.
+    probe = .{};
     press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "liquid glass" } });
+    try std.testing.expectEqual(@as(usize, 0), s.res.n);
+    try std.testing.expect(!t.containsText("Search Google"));
+    try std.testing.expect(!t.containsText("Ask Grok"));
     try std.testing.expect(!t.containsText("Ask Claude"));
-    try std.testing.expect(t.containsText("Search X for"));
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
+    try std.testing.expect(!t.containsText("Search X"));
     press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expectEqualStrings("https://x.com/search?f=live&q=liquid+glass", probe.opened[0..probe.opened_len]);
+    try std.testing.expectEqual(@as(usize, 0), probe.opened_len);
+    try std.testing.expect(!probe.hidden);
 
     // Escape clears the query, then closes.
     probe.hidden = false;
@@ -147,138 +148,7 @@ test "the panel finds, moves, answers and hands off" {
     try std.testing.expect(probe.hidden);
 }
 
-const suggest = @import("suggest.zig");
 const results = @import("results.zig");
-
-/// A host that answers for Google and shows pages: what was asked, shown.
-pub const Web = struct {
-    probe: Probe = .{},
-    asked: [64]u8 = undefined,
-    asked_len: usize = 0,
-    page: [256]u8 = undefined,
-    page_len: ?usize = null,
-
-    pub fn host(w: *Web) view.Host {
-        return .{ .ctx = w, .open = open, .hide = hide, .suggest = ask, .preview = show };
-    }
-    fn open(ctx: *anyopaque, target: []const u8) void {
-        const w: *Web = @ptrCast(@alignCast(ctx));
-        Probe.open(&w.probe, target);
-    }
-    fn hide(ctx: *anyopaque) void {
-        const w: *Web = @ptrCast(@alignCast(ctx));
-        Probe.hide(&w.probe);
-    }
-    fn ask(ctx: *anyopaque, q: []const u8) void {
-        const w: *Web = @ptrCast(@alignCast(ctx));
-        @memcpy(w.asked[0..q.len], q);
-        w.asked_len = q.len;
-    }
-    fn show(ctx: *anyopaque, url: ?[]const u8) void {
-        const w: *Web = @ptrCast(@alignCast(ctx));
-        const u = url orelse {
-            w.page_len = null;
-            return;
-        };
-        @memcpy(w.page[0..u.len], u);
-        w.page_len = u.len;
-    }
-};
-
-test "Google's completions land below, and a search shows in the panel" {
-    const gpa = std.testing.allocator;
-    var ix: Index = .init(gpa);
-    defer ix.deinit();
-    ix.starters = &mac_starters;
-    try ix.add("Safari", "/Applications/Safari.app");
-    var web: Web = .{};
-    var s: view.Nanolight = .{ .index = &ix };
-    defer s.query.deinit();
-    s.host = web.host();
-    s.reveal();
-    var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
-    defer t.deinit();
-    t.settle(1);
-    // An address is never asked about; words are.
-    press(&t, &.{.{ .insert = "ziglang.org" }});
-    try std.testing.expectEqual(@as(usize, 0), web.asked_len);
-    press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "liquid gl" } });
-    try std.testing.expectEqualStrings("liquid gl", web.asked[0..web.asked_len]);
-    // Return would search what was typed. The selection, moved before
-    // the answer comes, stays on its row, though the completions land
-    // above it, a key under the search.
-    try std.testing.expectEqual(results.Kind.search_web, s.res.rows[s.sel].kind);
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    try std.testing.expectEqual(results.Kind.search_x, s.res.rows[s.sel].kind);
-    var said: suggest.List = .{};
-    for ([_][]const u8{ "liquid glass", "liquid glass apple" }) |w| said.push(w);
-    s.answered("liquid gl", &said);
-    t.settle(1);
-    try std.testing.expect(t.hasText("Google"));
-    try std.testing.expect(t.hasText("liquid glass apple"));
-    try std.testing.expectEqual(results.Kind.suggest, s.res.rows[1].kind);
-    try std.testing.expectEqual(results.Kind.search_x, s.res.rows[s.sel].kind);
-    // The first completion shows faintly in the field; Tab takes it.
-    try std.testing.expect(t.hasText("ass"));
-    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.tab }));
-    t.settle(1);
-    try std.testing.expectEqualStrings("liquid glass", s.query.text());
-    press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "liquid gl" } });
-    // Known at once this time, yet Return still searches what was typed,
-    // not a completion nobody picked.
-    try std.testing.expectEqual(results.Kind.suggest, s.res.rows[1].kind);
-    try std.testing.expectEqual(results.Kind.search_web, s.res.rows[s.sel].kind);
-    // ⌘2 is Google's first completion.
-    try std.testing.expect(t.hasText(results.mod ++ "2"));
-    // One more letter: the answer so far stands in, and nothing is asked
-    // again for words already answered.
-    web.asked_len = 0;
-    press(&t, &.{.{ .insert = "a" }});
-    try std.testing.expectEqualStrings("liquid gla", web.asked[0..web.asked_len]);
-    try std.testing.expect(t.hasText("liquid glass apple"));
-    web.asked_len = 0;
-    press(&t, &.{.{ .command = .delete_backward }});
-    try std.testing.expectEqual(@as(usize, 0), web.asked_len);
-
-    // ⌘3, the second completion: its words in the field, Google's page in the panel.
-    try std.testing.expect(t.shortcut(.{ .key = '3', .cmd = true }));
-    t.settle(1);
-    try std.testing.expectEqualStrings("liquid glass apple", s.query.text());
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=liquid+glass+apple", web.page[0..web.page_len.?]);
-    t.settle(2);
-    try std.testing.expect(t.hasText("Open in Browser"));
-    try std.testing.expectEqual(view.max_height, s.height());
-    try std.testing.expect(!web.probe.hidden);
-    // Escape: the rows again, the page gone.
-    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
-    try std.testing.expect(web.page_len == null);
-    try std.testing.expectEqualStrings("liquid glass apple", s.query.text());
-
-    // Return on words no app matches: Google's page; typing takes it away.
-    press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "pizza" } });
-    press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=pizza", web.page[0..web.page_len.?]);
-    press(&t, &.{.{ .insert = "s" }});
-    try std.testing.expect(web.page_len == null);
-    try std.testing.expect(t.hasText("Search Google for “pizzas”"));
-
-    // ⌘↩ in the page, and on the row: the browser, and the panel hides.
-    while (s.res.rows[s.sel].kind != .search_web) _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    press(&t, &.{.{ .command = .insert_newline }});
-    try std.testing.expect(web.page_len != null);
-    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=pizzas", web.probe.opened[0..web.probe.opened_len]);
-    try std.testing.expect(web.probe.hidden);
-    s.reveal();
-    try std.testing.expect(web.page_len == null);
-    web.probe = .{};
-    t.settle(1);
-    while (s.res.rows[s.sel].kind != .search_web) _ = t.shortcut(.{ .key = ui.Shortcut.down });
-    try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.enter, .cmd = true }));
-    try std.testing.expectEqualStrings("https://www.google.com/search?q=pizzas", web.probe.opened[0..web.probe.opened_len]);
-}
 
 const onboard = @import("onboard.zig");
 const shortcut = @import("shortcut.zig");
@@ -360,8 +230,6 @@ pub const Prefs = struct {
     applied: ?shortcut.Choice = null,
     recording: bool = false,
     login_on: bool = false,
-    suggest_sets: u8 = 0,
-    searches_out: ?bool = null,
     theme: ?@import("palette.zig").Theme = null,
     menu_bar_on: bool = true,
     box: SettingsHost = undefined,
@@ -373,8 +241,6 @@ pub const Prefs = struct {
             .apply = apply,
             .record = record,
             .login = login,
-            .suggest = suggestSet,
-            .searches_out = searchesOut,
             .theme = themeSet,
             .menu_bar = menuBar,
             .welcome = noop,
@@ -405,12 +271,6 @@ pub const Prefs = struct {
         const p: *Prefs = @ptrCast(@alignCast(ctx));
         if (set) |on| p.login_on = on;
         return p.login_on;
-    }
-    fn suggestSet(ctx: *anyopaque, _: bool) void {
-        @as(*Prefs, @ptrCast(@alignCast(ctx))).suggest_sets += 1;
-    }
-    fn searchesOut(ctx: *anyopaque, on: bool) void {
-        @as(*Prefs, @ptrCast(@alignCast(ctx))).searches_out = on;
     }
     fn themeSet(ctx: *anyopaque, t: @import("palette.zig").Theme) void {
         @as(*Prefs, @ptrCast(@alignCast(ctx))).theme = t;
@@ -452,8 +312,10 @@ test "settings opens from ⌘,, from typing, and from the gear" {
     try std.testing.expect(t.shortcut(.{ .key = ',', .cmd = true }));
     t.settle(1);
     try std.testing.expect(s.settings_ui.open);
-    try std.testing.expect(t.hasText("Google Suggestions"));
     try std.testing.expect(t.hasText("Open at Login"));
+    try std.testing.expect(!t.hasText("Google Suggestions"));
+    try std.testing.expect(!t.hasText("Open Searches in Browser"));
+    try std.testing.expect(!t.hasText("Ask Claude"));
     try std.testing.expect(!t.hasText("Sign In with Codegraff"));
     try std.testing.expect(!t.hasText("Terms & Privacy"));
     try std.testing.expect(!t.hasText("Check for Updates"));
@@ -499,15 +361,16 @@ test "settings opens from ⌘,, from typing, and from the gear" {
         try std.testing.expectEqual(shortcut.Choice.opt_space, prefs.applied.?);
     }
 
-    // ↓ onto Google Suggestions, Return flips it.
-    try std.testing.expect(s.suggest_on);
+    // ↓ onto the first toggle row (File Search on Mac, Open at Login elsewhere), Return flips it.
     _ = t.shortcut(.{ .key = ui.Shortcut.down });
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqual(@as(usize, 1), s.settings_ui.sel);
     try std.testing.expectEqual(true, s.settings_ui.open);
-    try std.testing.expectEqual(@as(u8, 1), prefs.suggest_sets);
-    try std.testing.expect(!s.suggest_on);
-    try std.testing.expectEqual(@as(u8, 1), prefs.suggest_sets);
+    if (@import("builtin").os.tag == .macos) {
+        try std.testing.expect(s.files_on);
+    } else {
+        try std.testing.expect(prefs.login_on);
+    }
     try std.testing.expect(s.height() <= view.max_height);
 }
 
@@ -589,13 +452,8 @@ test "the panel never outgrows its window, which is never resized" {
         tallest = @max(tallest, s.height());
     }
     try std.testing.expect(tallest <= view.max_height);
-    // "a" fills every app row there is, and Google's completions the
-    // rest: they scroll, and the panel keeps its height.
     s.query.set("a");
     s.rebuild();
-    var four: @import("suggest.zig").List = .{};
-    for ([_][]const u8{ "a1", "a2", "a3", "a4" }) |w| four.push(w);
-    s.answered("a", &four);
     try std.testing.expectEqual(view.rows_height, s.height());
     var o: onboard.Onboard = .{};
     for ([_]onboard.Step{ .key, .try_it, .done }) |step| {
@@ -630,5 +488,4 @@ test "on a PC the panel's keys are Ctrl's, and Settings says so" {
     try std.testing.expect(s.settings_ui.open);
     try std.testing.expect(t.hasText("This PC"));
     try std.testing.expect(t.hasText("Alt Space"));
-    try std.testing.expect(t.hasText("Sync Across Computers"));
 }

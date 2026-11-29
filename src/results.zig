@@ -1,10 +1,7 @@
-//! What the panel lists for a query, in order: the answer when it is math,
-//! the apps that match it (or, with no query, suggestions), then Google:
-//! a search for exactly what is typed, first, and Google's completions of
-//! it under that, a key or two away; last, the query asked of Grok (and of
-//! Claude, if turned on in Settings) or searched on X. With no app or answer,
-//! Return searches what was typed (as an address bar's does). Completions land a moment after the rest;
-//! the panel keeps the selection on the row it was on (`Nanolight.answered`).
+//! What Root search lists for a query, in order: the answer when it is math or
+//! currency, the apps that match it (or, with no query, suggestions), Settings,
+//! System Settings panes, and Path completion / file rows. Arbitrary text that
+//! matches nothing produces no web, AI, or browser fallback rows.
 const std = @import("std");
 const search = @import("search.zig");
 const files = @import("files.zig");
@@ -14,7 +11,7 @@ const panes = @import("settings_panes.zig");
 const mac = @import("builtin").os.tag == .macos;
 const Index = @import("apps.zig").Index;
 
-/// The key held for the panel's shortcuts (⌘1, ⌘↩, ⌘,): Ctrl on a PC.
+/// The key held for the panel's shortcuts (⌘1, ⌘,): Ctrl on a PC.
 pub const mod = if (mac) "⌘" else "Ctrl+";
 /// What the panel calls the computer it runs on.
 pub const machine = if (mac) "Mac" else "PC";
@@ -25,12 +22,6 @@ pub const Kind = enum {
     currency,
     app,
     file,
-    ask_grok,
-    ask_claude,
-    search_x,
-    search_web,
-    /// One of Google's completions (`Row.web`).
-    suggest,
     /// Nanoliter's own Settings, listed when the query asks for them.
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
@@ -45,7 +36,6 @@ pub const Kind = enum {
             .file => "File",
             .settings => "Nanoliter",
             .pane => "System Settings",
-            .ask_grok, .ask_claude, .search_x, .search_web, .suggest => "Web",
         };
     }
 
@@ -58,10 +48,6 @@ pub const Kind = enum {
             .file => "Open",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
-            .ask_grok => "Ask Grok",
-            .ask_claude => "Ask Claude",
-            .search_x => "Search X",
-            .search_web, .suggest => "Search Google",
         };
     }
 
@@ -72,8 +58,6 @@ pub const Kind = enum {
             .file => "Files",
             .settings => "Nanoliter",
             .pane => "System Settings",
-            .search_web, .suggest => "Google",
-            .ask_grok, .ask_claude, .search_x => "Ask & Search",
         };
     }
 };
@@ -83,8 +67,6 @@ pub const Row = struct {
     /// The app's index (`.app`).
     app: u32 = 0,
     file: u8 = 0,
-    /// Which of the completions (`.suggest`).
-    web: u8 = 0,
     /// Which of its name's bytes the query matched.
     match: search.Match = .{ .score = 0 },
 };
@@ -92,17 +74,11 @@ pub const Row = struct {
 pub const max_apps = 6;
 /// System Settings' panes, under the apps (the Mac's).
 pub const max_panes = 3;
-/// Google's completions fill what room is left, up to four.
-pub const max_web = 4;
-/// Every app and the four web rows leave room for two completions; without
-/// Claude's, for three: the panel is one length either way.
 pub const max_rows = max_apps + 4 + 2;
 
 pub const Results = struct {
     rows: [max_rows]Row = undefined,
     n: usize = 0,
-    /// Claude's row is listed, which Settings turns on.
-    claude: bool = false,
     /// No query: the apps are suggestions, nothing else is listed.
     suggested: bool = false,
     /// The math's answer, as shown.
@@ -116,9 +92,9 @@ pub const Results = struct {
         return r.rows[0..r.n];
     }
 
-    /// Lists what `query` finds in the app index and files, with Google's
-    /// completions (`web`), or `suggestions` when the query is empty.
-    pub fn build(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, web: []const []const u8, found: *const files.List) void {
+    /// Lists what `query` finds in the app index, System Settings panes, and
+    /// files, or `suggestions` when the query is empty.
+    pub fn build(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, found: *const files.List) void {
         const boost = ix.launches.items;
         r.n = 0;
         const query = std.mem.trim(u8, query_in, " ");
@@ -141,21 +117,17 @@ pub const Results = struct {
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
         const settings = isSettings(query);
-        // Math and currency keep their answer and matching apps, without handoffs.
+        // Math and currency keep their answer and matching apps.
         if (r.n > 0 and (r.rows[0].kind == .calc or r.rows[0].kind == .currency)) {
             for (ranked[0..n]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
             return;
         }
         var pane_rows: [max_panes]search.Ranked = undefined;
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
-        // One row pays for each section head beyond the original three, so
-        // a full list stays one length.
-        const heads: usize = 2 + @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
+        const heads: usize = @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
             @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0));
         const limit = max_rows -| (heads -| 3);
-        // The web rows that always follow the apps: Google, Grok, Claude when on, and X.
-        const handoffs: usize = 3 + @as(usize, @intFromBool(r.claude));
-        const fixed = handoffs + @as(usize, @intFromBool(settings));
+        const fixed: usize = @intFromBool(settings);
         const first_pane: usize = @intFromBool(np > 0);
         const file_row: usize = @intFromBool(found.n > 0);
         // Apps come first. Panes and files each claim a row if present.
@@ -174,14 +146,6 @@ pub const Results = struct {
         if (!found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
         };
-        // The search for what was typed, its completions (as many as leave
-        // room for the rest), then Grok, Claude if it's on, and X.
-        const room = limit -| r.n -| handoffs;
-        r.push(.{ .kind = .search_web });
-        for (0..@min(web.len, max_web, room)) |i| r.push(.{ .kind = .suggest, .web = @intCast(i) });
-        r.push(.{ .kind = .ask_grok });
-        if (r.claude) r.push(.{ .kind = .ask_claude });
-        r.push(.{ .kind = .search_x });
     }
 
     /// "settings" and "preferences", the words people type for this.
@@ -208,33 +172,6 @@ pub const Results = struct {
     }
 };
 
-/// The address a web row opens for `query`.
-pub fn url(buf: []u8, kind: Kind, query: []const u8) []const u8 {
-    const base = switch (kind) {
-        .ask_grok => "https://grok.com/?q=",
-        .ask_claude => "https://claude.ai/new?q=",
-        .search_x => "https://x.com/search?f=live&q=",
-        .search_web, .suggest => "https://www.google.com/search?q=",
-        .calc, .currency, .app, .file, .settings, .pane => return "",
-    };
-    var w: std.Io.Writer = .fixed(buf);
-    w.writeAll(base) catch return "";
-    escape(&w, query);
-    return w.buffered();
-}
-
-/// `query`, trimmed, as a URL's query value: spaces as `+`, the rest of
-/// what isn't plain as `%XX`. Stops where `w` is full.
-pub fn escape(w: *std.Io.Writer, query: []const u8) void {
-    for (std.mem.trim(u8, query, " ")) |ch| {
-        if (std.ascii.isAlphanumeric(ch) or ch == '-' or ch == '_' or ch == '.' or ch == '~') {
-            w.writeByte(ch) catch break;
-        } else if (ch == ' ') {
-            w.writeByte('+') catch break;
-        } else w.print("%{X:0>2}", .{ch}) catch break;
-    }
-}
-
 fn testIndex(a: std.mem.Allocator, names: []const []const u8) !Index {
     var ix: Index = .init(a);
     for (names) |n| {
@@ -244,127 +181,76 @@ fn testIndex(a: std.mem.Allocator, names: []const []const u8) !Index {
     return ix;
 }
 
-test "Claude's row is listed only when it's on, and gives its row back when not" {
-    const t = std.testing;
-    var ix: Index = .init(t.allocator);
-    defer ix.deinit();
-    const none: files.List = .{ .allocator = t.allocator };
-    const web = [_][]const u8{ "a", "b", "c", "d" };
-    var off: Results = .{};
-    off.build("liquid gl", &ix, &.{}, &web, &none);
-    for (off.slice()) |row| try t.expect(row.kind != .ask_claude);
-    try t.expectEqual(Kind.ask_grok, off.rows[off.n - 2].kind);
-    var on: Results = .{ .claude = true };
-    on.build("liquid gl", &ix, &.{}, &web, &none);
-    try t.expectEqual(Kind.ask_claude, on.rows[on.n - 2].kind);
-    // With this few apps Google keeps all four either way.
-    try t.expectEqual(off.n + 1, on.n);
-}
-
 test "currency is listed like math, without inventing a rate" {
     const t = std.testing;
     var ix = try testIndex(t.allocator, &.{"Safari"});
     defer ix.deinit();
     var r: Results = .{};
-    r.build("100 USD to EUR", &ix, &.{}, &.{}, &.{});
+    r.build("100 USD to EUR", &ix, &.{}, &.{});
     try t.expectEqual(Kind.currency, r.rows[0].kind);
     try t.expectEqual(@as(usize, 1), r.n); // no apps match "100 USD to EUR"
-    r.build("2^10 * 3", &ix, &.{}, &.{}, &.{});
+    r.build("2^10 * 3", &ix, &.{}, &.{});
     try t.expectEqual(Kind.calc, r.rows[0].kind);
     // Math wins over a currency-shaped string that also evaluates (none today).
-    r.build("safari", &ix, &.{}, &.{}, &.{});
+    r.build("safari", &ix, &.{}, &.{});
     try t.expect(r.rows[0].kind != .currency);
 }
 
-test "math first, then apps; ask and search only without an answer" {
+test "math and apps match locally; unmatched text produces no web or AI rows" {
     const t = std.testing;
     var ix = try testIndex(t.allocator, &.{ "Safari", "System Settings", "Calculator" });
     defer ix.deinit();
-    var r: Results = .{ .claude = true };
-    r.build("saf", &ix, &.{}, &.{}, &.{});
+    var r: Results = .{};
+    r.build("saf", &ix, &.{}, &.{});
+    try t.expectEqual(@as(usize, 1), r.n);
     try t.expectEqual(Kind.app, r.rows[0].kind);
     try t.expectEqual(@as(u32, 0), r.rows[0].app);
-    try t.expectEqual(Kind.search_web, r.rows[r.n - 4].kind);
     try t.expectEqualStrings("Applications", r.section(0).?);
-    try t.expectEqualStrings("Google", r.section(1).?);
-    try t.expectEqualStrings("Ask & Search", r.section(2).?);
-    try t.expect(r.section(3) == null);
-    r.build("2^10 * 3", &ix, &.{}, &.{"ignored"}, &.{});
+    r.build("2^10 * 3", &ix, &.{}, &.{});
     try t.expectEqual(Kind.calc, r.rows[0].kind);
     try t.expectEqualStrings("3,072", r.answer);
     try t.expectEqualStrings("0xC00", r.hex);
     try t.expectEqual(@as(usize, 1), r.n);
-    r.build("", &ix, &.{ 2, 0 }, &.{}, &.{});
+    r.build("", &ix, &.{ 2, 0 }, &.{});
     try t.expectEqual(@as(usize, 2), r.n);
     try t.expectEqualStrings("Suggestions", r.section(0).?);
-    r.build("liquid glass", &ix, &.{}, &.{}, &.{});
-    try t.expectEqual(@as(usize, 4), r.n);
-    // No app: the search for what was typed comes first.
-    try t.expectEqual(Kind.search_web, r.rows[0].kind);
-    try t.expectEqualStrings("Google", r.section(0).?);
-    try t.expectEqualStrings("Ask & Search", r.section(1).?);
-    // Completions under it, in the same section, then Grok, Claude and X.
-    r.build("liquid gl", &ix, &.{}, &.{ "liquid glass", "liquid glue" }, &.{});
-    try t.expectEqual(@as(usize, 6), r.n);
-    try t.expectEqual(Kind.search_web, r.rows[0].kind);
-    try t.expectEqual(Kind.suggest, r.rows[1].kind);
-    try t.expectEqual(@as(u8, 1), r.rows[2].web);
-    try t.expectEqual(Kind.ask_grok, r.rows[3].kind);
-    try t.expectEqual(Kind.ask_claude, r.rows[4].kind);
-    try t.expect(r.section(1) == null and r.section(2) == null);
-    try t.expectEqualStrings("Ask & Search", r.section(3).?);
-    // "settings": System Settings first, Nanolight's own a row under it.
-    r.build("settings", &ix, &.{}, &.{}, &.{});
+    // Arbitrary unmatched text produces zero web, AI, or browser fallback rows.
+    r.build("liquid glass", &ix, &.{}, &.{});
+    try t.expectEqual(@as(usize, 0), r.n);
+    // "settings": System Settings first, Nanoliter's own a row under it.
+    r.build("settings", &ix, &.{}, &.{});
     try t.expectEqual(Kind.app, r.rows[0].kind);
     try t.expectEqual(@as(u32, 1), r.rows[0].app);
     try t.expectEqual(Kind.settings, r.rows[1].kind);
-    // A full list of apps still ends with every handoff.
-    var many_ix = try testIndex(t.allocator, &.{ "Safari", "Mail", "Maps", "Pages", "Calendar", "Calculator", "FaceTime" });
-    defer many_ix.deinit();
-    r.build("a", &many_ix, &.{}, &.{ "a1", "a2", "a3", "a4" }, &.{});
-    try t.expectEqual(max_rows, r.n);
-    try t.expectEqual(Kind.search_web, r.rows[max_apps].kind);
-    try t.expectEqual(Kind.suggest, r.rows[max_apps + 1].kind);
-    try t.expectEqual(Kind.search_x, r.rows[max_rows - 1].kind);
+    try t.expectEqual(@as(usize, 2), r.n);
 }
 
-test "queries are escaped into the address" {
-    var buf: [128]u8 = undefined;
-    try std.testing.expectEqualStrings("https://x.com/search?f=live&q=liquid+glass+%26+UI", url(&buf, .search_x, " liquid glass & UI "));
-    try std.testing.expectEqualStrings("https://claude.ai/new?q=what+is+zig%3F", url(&buf, .ask_claude, "what is zig?"));
-}
-
-test "System Settings' panes come under the apps and keep the list's length (#12)" {
+test "System Settings' panes come under the apps (#12)" {
     if (!mac) return error.SkipZigTest;
     const t = std.testing;
     var ix = try testIndex(t.allocator, &.{ "Safari", "System Settings", "Calculator" });
     defer ix.deinit();
     var r: Results = .{};
-    r.build("login items", &ix, &.{}, &.{ "login items mac", "login items windows", "login items iphone" }, &.{});
+    r.build("login items", &ix, &.{}, &.{});
     try t.expectEqual(Kind.pane, r.rows[0].kind);
     try t.expectEqualStrings("System Settings", r.section(0).?);
     try t.expectEqualStrings("Login Items & Extensions", panes.all[r.rows[0].app].name);
-    // Google's completions give up a row for the section's header.
-    try t.expect(r.n <= max_rows - 1);
-    // "settings" is Nanolight's own Settings and System Settings the app,
+    // "settings" is Nanoliter's own Settings and System Settings the app,
     // not every pane with "settings" in a word for it.
-    r.build("settings", &ix, &.{}, &.{}, &.{});
+    r.build("settings", &ix, &.{}, &.{});
     for (r.slice()) |row| try t.expect(row.kind != .pane);
     // Math lists no panes.
-    r.build("2+2", &ix, &.{}, &.{}, &.{});
+    r.build("2+2", &ix, &.{}, &.{});
     try t.expectEqual(@as(usize, 1), r.n);
 }
 
-test "a full list of apps and three panes still fits, with every handoff" {
+test "apps, panes, and files stay within max_rows" {
     if (!mac) return error.SkipZigTest;
     const t = std.testing;
-    // Six apps match "ho", and so do three panes (Desktop & Dock, Sound,
-    // Keyboard): typing "hola" used to overflow the room left for Google.
     var ix = try testIndex(t.allocator, &.{ "Home", "Hopper", "Hotspot Shield", "Photos", "Shortcuts", "Photo Booth", "Phone" });
     defer ix.deinit();
-    var r: Results = .{ .claude = true };
-    const web = [_][]const u8{ "hola", "hotmail", "hoy", "horoscopo" };
-    r.build("ho", &ix, &.{}, &web, &.{});
+    var r: Results = .{};
+    r.build("ho", &ix, &.{}, &.{});
     var apps_n: usize = 0;
     var panes_n: usize = 0;
     for (r.slice()) |row| switch (row.kind) {
@@ -373,29 +259,19 @@ test "a full list of apps and three panes still fits, with every handoff" {
         else => {},
     };
     try t.expectEqual(@as(usize, max_apps), apps_n);
-    // The header costs a row: two panes, not three.
-    try t.expect(panes_n <= max_panes - 1);
-    try t.expect(r.n <= max_rows - @as(usize, @intFromBool(panes_n > 0)));
-    try t.expectEqual(Kind.search_web, r.rows[r.n - 4].kind);
-    try t.expectEqual(Kind.ask_grok, r.rows[r.n - 3].kind);
-    try t.expectEqual(Kind.ask_claude, r.rows[r.n - 2].kind);
-    try t.expectEqual(Kind.search_x, r.rows[r.n - 1].kind);
-    // With files too there are five heads: every section keeps a row, and
-    // the apps keep the rest (one fewer since Claude's row: no completion
-    // is left to give it up).
+    try t.expect(panes_n > 0 and panes_n <= max_panes);
+    try t.expect(r.n <= max_rows);
     var found: files.List = .{ .allocator = t.allocator };
     defer found.deinit();
     for (0..files.max_rows) |i| {
         var path: [64]u8 = undefined;
         found.add(try std.fmt.bufPrint(&path, "/tmp/ho{d}", .{i}), false, .{ .score = 1 });
     }
-    r.build("ho", &ix, &.{}, &web, &found);
+    r.build("ho", &ix, &.{}, &found);
     var counts = std.enums.EnumArray(Kind, usize).initFill(0);
     for (r.slice()) |row| counts.set(row.kind, counts.get(row.kind) + 1);
-    try t.expectEqual(@as(usize, max_apps - 2), counts.get(.app));
-    try t.expectEqual(@as(usize, 1), counts.get(.pane));
-    try t.expectEqual(@as(usize, 1), counts.get(.file));
-    try t.expectEqual(@as(usize, max_rows - 2), r.n);
-    try t.expectEqual(Kind.search_web, r.rows[r.n - 4].kind);
-    try t.expectEqual(Kind.search_x, r.rows[r.n - 1].kind);
+    try t.expectEqual(@as(usize, max_apps), counts.get(.app));
+    try t.expectEqual(@as(usize, max_panes), counts.get(.pane));
+    try t.expect(counts.get(.file) > 0);
+    try t.expect(r.n <= max_rows);
 }

@@ -10,9 +10,7 @@ const Index = @import("apps.zig").Index;
 const results = @import("results.zig");
 const files = @import("files.zig");
 const files_view = @import("files_view.zig");
-const answers = @import("answers.zig");
 const row_window = @import("row_window.zig");
-const suggest = @import("suggest.zig");
 const text = @import("text.zig");
 const settings_view = @import("settings_view.zig");
 const SettingsHost = @import("settings_host.zig").SettingsHost;
@@ -21,19 +19,14 @@ const Row = results.Row;
 /// What the panel asks of whatever shows it (the window, or the film).
 pub const Host = struct {
     ctx: *anyopaque,
-    /// Opens an app's path or a URL.
+    /// Opens an app's path or a System Settings URL.
     open: *const fn (ctx: *anyopaque, target: []const u8) void,
     hide: *const fn (ctx: *anyopaque) void,
     /// The panel's height changed: a window follows it.
     resize: ?*const fn (ctx: *anyopaque, h: f32) void = null,
-    /// Request completions, returned through `Nanolight.answered`.
-    suggest: ?*const fn (ctx: *anyopaque, query: []const u8) void = null,
     /// Request a currency conversion, returned through `Nanolight.ratesAnswered`.
     rates: ?*const fn (ctx: *anyopaque, amount: f64, from: []const u8, to: []const u8) void = null,
     files: ?*const fn (ctx: *anyopaque, query: []const u8) void = null,
-    /// Shows a search's page in the panel, over `webArea`; null takes it
-    /// away. Without it, searches open in the browser.
-    preview: ?*const fn (ctx: *anyopaque, url: ?[]const u8) void = null,
     /// Settings callbacks; without them, changes are not persisted.
     settings: ?*const SettingsHost = null,
 };
@@ -61,15 +54,9 @@ pub const shadow_margin: f32 = 40;
 /// whole rows that fit (row_window.zig).
 pub const rows_height: f32 = header_h + footer_h + 2 + list_h;
 const list_h: f32 = list_pad * 2 + 8 * row_h + 2 * section_h;
-/// The tallest the panel gets: a search's page, or Settings. The window is
-/// this tall.
+/// The tallest the panel gets: Settings. The window is this tall.
 pub const max_height: f32 = header_h + footer_h + 2 + list_pad * 2 + results.max_rows * row_h + 3 * section_h;
 
-/// Where a search's page goes in a panel `h` tall: from `y` down from its
-/// top, `h` tall, between the header and the footer, the panel's width.
-pub fn webArea(h: f32) struct { y: f32, h: f32 } {
-    return .{ .y = header_h + 1, .h = @max(0, h - header_h - footer_h - 2) };
-}
 /// Opening: snappy, a touch under critical damping.
 pub const spring: motion.Spring = .{ .stiffness = 320, .damping = 32 };
 
@@ -93,11 +80,6 @@ pub const Nanolight = struct {
     /// The window fades in as it shows, the system's glass with it
     /// (panel_mac.zig): the panel has no entrance of its own (issue #9).
     window_fades: bool = false,
-    /// Return sends a Google search to the browser and ⌘↩ shows it in
-    /// the panel, the other way round from the default (issue #10).
-    searches_out: bool = false,
-    /// Claude's row is listed, under Grok's (`nanolight.claude`).
-    claude_on: bool = false,
     /// The panel's tint, chosen in Settings (`nanoliter.theme`).
     theme: Theme = .system,
     /// Each showing gets a new one: the panel comes in again.
@@ -105,7 +87,6 @@ pub const Nanolight = struct {
     copied_at: f64 = -10,
     kv: ?nanoui.kv.Store = null,
     spans: [results.max_rows][16]ui.Span = undefined,
-    url_buf: [1024]u8 = undefined,
     last_h: f32 = 0,
     /// Counts the lists shown.
     list_gen: u32 = 0,
@@ -120,27 +101,17 @@ pub const Nanolight = struct {
     /// Local file search is opt-in on this Mac.
     files_on: bool = false,
     found: files.List = .{},
-    /// Google's completions: whether to ask, those listed, the answers.
-    suggest_on: bool = true,
-    web: suggest.List = .{},
-    cache: suggest.Cache = .{},
     /// Currency: last answer, cache, and whether a fetch is out / failed.
     fx: ?@import("currency.zig").Answer = null,
     fx_cache: @import("currency.zig").Cache = .{},
     fx_pending: bool = false,
     fx_failed: bool = false,
-    /// A search's page is in the panel, for the query as it was then.
-    previewing: bool = false,
-    preview_q: u64 = 0,
-    preview_buf: [1024]u8 = undefined,
-    preview_url: []const u8 = "",
     /// Settings, drawn in the panel in place of the rows.
     settings_ui: settings_view.Settings = .{},
     ext: ?*@import("raycast_view.zig").Ext = null,
 
     /// Called as it is shown: the query selected, the keys its own.
     pub fn reveal(s: *Nanolight) void {
-        s.back();
         s.settings_ui.hide();
         s.shown +%= 1;
         // Suggestions follow what was opened since.
@@ -154,7 +125,6 @@ pub const Nanolight = struct {
     pub fn height(s: *const Nanolight) f32 {
         if (s.settings_ui.open) return settings_view.height;
         if (s.ext) |e| if (e.open) return e.height();
-        if (s.previewing) return max_height;
         return rows_height;
     }
 
@@ -198,20 +168,12 @@ pub const Nanolight = struct {
         s.keys(c);
         const submitted = s.header(c, p);
         s.rebuild();
-        // Typing takes the page away: the rows are for the new words.
-        if (s.previewing and std.hash.Wyhash.hash(0, s.query.text()) != s.preview_q) s.back();
         if (submitted) s.activate(c);
         const h = s.follow(s.height());
         {
             const body = ui.div(c).column().wFull().h(h - header_h).clip();
             defer body.end();
-            if (s.previewing) {
-                // Under the page, until it draws.
-                ui.div(c).wFull().h(1).bg(p.hair).end();
-                const wait = ui.div(c).wFull().h(webArea(h).h).center();
-                defer wait.end();
-                ui.text(c, "Searching Google…", .{ .size = 13, .color = p.sub.alpha(0.8) });
-            } else if (s.res.n > 0) {
+            if (s.res.n > 0) {
                 ui.div(c).wFull().h(1).bg(p.hair).end();
                 s.list(c, p);
             }
@@ -234,15 +196,8 @@ pub const Nanolight = struct {
     /// Arrows, ^N/^P and Escape, before the field sees them.
     fn keys(s: *Nanolight, c: *ui.Context) void {
         const S = ui.Shortcut;
-        if (s.previewing) {
-            if (c.shortcut(.{ .key = S.enter, .cmd = true })) s.go(s.preview_url);
-            if (c.shortcut(.{ .key = S.escape })) s.back();
-            return;
-        }
         // ⌘,: Settings, as on the Mac. The comma never reaches the field.
         if (c.shortcut(.{ .key = ',', .cmd = true })) return s.openSettings();
-        // ⌘↩: a search in the browser rather than in the panel.
-        if (c.shortcut(.{ .key = S.enter, .cmd = true })) s.activateOut(c);
         // Tab takes the faint completion, as → does.
         const more = s.completion();
         if (!files_view.takeOnTab(s, c) and more.len > 0 and c.shortcut(.{ .key = S.tab })) s.take(more);
@@ -274,7 +229,7 @@ pub const Nanolight = struct {
             .bare = true,
             .size = s.theme.fieldSize(),
             .width = .fill,
-            .placeholder = "Search apps, do math, ask Grok…",
+            .placeholder = "Search apps, do math…",
             .placeholder_color = p.sub.alpha(0.75),
             .color = p.text,
         });
@@ -283,28 +238,19 @@ pub const Nanolight = struct {
 
     /// What the query is the start of, drawn faintly after the caret; →
     /// or Tab takes it. The top app's name when one is listed first ("saf"
-    /// → "ari"), else Google's first completion that goes on from the
-    /// words ("liquid gl" → "ass"), so it is one key away, not a walk
-    /// down the rows. Return never takes it: Return is the selected row.
+    /// → "ari"). Return never takes it: Return is the selected row.
     fn completion(s: *const Nanolight) []const u8 {
         const q = s.query.text();
         if (q.len == 0 or s.res.n == 0 or std.hash.Wyhash.hash(0, q) == s.revealed) return "";
         const r = s.res.rows[0];
-        if (r.kind == .app) {
-            const name = s.index.apps.items[r.app].name;
-            if (name.len <= q.len or !text.utf8StartsWithFold(name, q)) return "";
-            return name[q.len..];
-        }
-        if (r.kind != .search_web) return "";
-        for (0..s.web.n) |i| {
-            const w = s.web.get(i);
-            if (w.len > q.len and text.utf8StartsWithFold(w, q)) return w[q.len..];
-        }
-        return "";
+        if (r.kind != .app) return "";
+        const name = s.index.apps.items[r.app].name;
+        if (name.len <= q.len or !text.utf8StartsWithFold(name, q)) return "";
+        return name[q.len..];
     }
 
     fn take(s: *Nanolight, more: []const u8) void {
-        var buf: [suggest.max_len * 2]u8 = undefined;
+        var buf: [256]u8 = undefined;
         const q = s.query.text();
         if (q.len + more.len > buf.len) return;
         @memcpy(buf[0..q.len], q);
@@ -314,15 +260,13 @@ pub const Nanolight = struct {
         s.query.want_selection = .{ len, len };
     }
 
-    /// Rebuild changed queries, asking for missing completions.
+    /// Rebuild changed queries, asking for currency rates when needed.
     pub fn rebuild(s: *Nanolight) void {
         const q = s.query.text();
         const h = std.hash.Wyhash.hash(0, q);
         if (h == s.built) return;
         s.built = h;
         files_view.rebuild(s);
-        const was = s.web;
-        s.web.n = 0;
         const currency = @import("currency.zig");
         s.fx = null;
         s.fx_pending = false;
@@ -337,15 +281,7 @@ pub const Nanolight = struct {
                 } else s.fx_failed = true;
             } else s.fx_failed = true;
         }
-        if (s.host) |host| if (host.suggest) |ask| if (s.suggest_on and suggest.eligible(q) and @import("calc.zig").eval(q) == null and @import("currency.zig").parse(q) == null) {
-            if (!s.cache.lookup(q, &s.web)) {
-                answers.hold(&s.web, &was, q);
-                ask(host.ctx, q);
-            }
-        };
         s.fill();
-        // The first row: an app, the answer, or the search for what was
-        // typed; never a completion nobody picked (they come after it).
         s.sel = 0;
     }
 
@@ -353,9 +289,7 @@ pub const Nanolight = struct {
         s.list_gen +%= 1;
         var sug: [results.max_apps]u32 = undefined;
         const ns = s.index.suggestions(&sug);
-        var web: [suggest.max_rows][]const u8 = undefined;
-        s.res.claude = s.claude_on;
-        s.res.build(s.query.text(), s.index, sug[0..ns], s.web.slices(&web), &s.found);
+        s.res.build(s.query.text(), s.index, sug[0..ns], &s.found);
         if (s.res.n > 0 and s.res.rows[0].kind == .currency) {
             if (s.fx) |a| {
                 s.res.answer = @import("currency.zig").format(&s.res.answer_buf, a.value, true);
@@ -370,8 +304,6 @@ pub const Nanolight = struct {
         }
     }
 
-    pub const answered = answers.answered;
-    pub const unanswered = answers.unanswered;
     pub const filesAnswered = files_view.filesAnswered;
 
     /// A rate for `amount from→to` landed: keep it and redraw if still typed.
@@ -438,7 +370,6 @@ pub const Nanolight = struct {
         }
         if (r.kind == .calc or r.kind == .currency) return s.calcCard(c, p);
         s.tile(c, p, r);
-        const q = s.query.text();
         switch (r.kind) {
             .calc, .currency => unreachable,
             .app => {
@@ -456,33 +387,10 @@ pub const Nanolight = struct {
                 ui.text(c, "Nanoliter Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
                 ui.text(c, "Shortcut, theme, preferences", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
-            .suggest => {
-                const w = s.web.get(r.web);
-                ui.richText(c, w, s.added(i, w, p), .{ .size = 13.5, .color = p.text.alpha(0.72), .truncate = .ellipsis });
-            },
-            .ask_grok, .ask_claude, .search_x, .search_web => {
-                const verb = switch (r.kind) {
-                    .ask_grok => "Ask Grok",
-                    .ask_claude => "Ask Claude",
-                    .search_x => "Search X for",
-                    else => "Search Google for",
-                };
-                ui.textf(c, .{ .size = 13.5, .weight = .medium, .color = p.text, .truncate = .ellipsis }, "{s} “{s}”", .{ verb, std.mem.trim(u8, q, " ") });
-                ui.text(c, switch (r.kind) {
-                    .ask_grok => "grok.com",
-                    .ask_claude => "claude.ai",
-                    .search_x => "x.com · Latest",
-                    else => "google.com",
-                }, .{ .size = 12, .color = p.sub.alpha(0.8) });
-            },
         }
         ui.spacer(c);
         if (i == s.sel) {
-            const act = switch (r.kind) {
-                .app, .file, .settings, .pane => "Open",
-                else => "Go",
-            };
-            ui.text(c, act, .{ .size = 12, .weight = .medium, .color = p.sub });
+            ui.text(c, "Open", .{ .size = 12, .weight = .medium, .color = p.sub });
             ui.kbd(c, "↩");
         } else if (i < 9) ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.5), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
     }
@@ -506,17 +414,9 @@ pub const Nanolight = struct {
         const side: f32 = if (big) 34 else 26;
         const box = ui.div(c).size(side, side).rounded(if (big) 9 else 7).bg(p.tile).center();
         defer box.end();
-        if (r.kind == .search_x) {
-            ui.text(c, "𝕏", .{ .size = 15, .weight = .bold, .color = p.text });
-            return;
-        }
         ui.icon(c, switch (r.kind) {
             .calc => "plus.forwardslash.minus",
             .currency => "plus.forwardslash.minus",
-            .ask_grok => "sparkles",
-            .ask_claude => "sun.max",
-            .search_web => "globe",
-            .suggest => "magnifyingglass",
             .settings => "gearshape",
             else => "app.dashed",
         }, .{ .size = if (big) 16 else 13, .weight = .medium, .color = p.text });
@@ -537,15 +437,6 @@ pub const Nanolight = struct {
         return s.spans[i][0..n];
     }
 
-    /// A completion as a search box shows it: the words typed plain, what
-    /// it adds stronger.
-    fn added(s: *Nanolight, i: usize, w: []const u8, p: Palette) []const ui.Span {
-        const q = std.mem.trim(u8, s.query.text(), " ");
-        if (q.len == 0 or w.len <= q.len or !text.utf8StartsWithFold(w, q)) return &.{};
-        s.spans[i][0] = .{ .start = @intCast(q.len), .end = @intCast(w.len), .color = p.text, .weight = .semibold };
-        return s.spans[i][0..1];
-    }
-
     fn footer(s: *Nanolight, c: *ui.Context, p: Palette) void {
         ui.div(c).wFull().h(1).bg(p.hair).end();
         const bar = ui.div(c).row().wFull().h(footer_h).px(16).gap(8).itemsCenter();
@@ -560,14 +451,6 @@ pub const Nanolight = struct {
             if (g.clicked()) s.openSettings();
             ui.icon(c, "gearshape", .{ .size = 13, .weight = .medium, .color = p.sub });
             ui.text(c, "Settings", .{ .size = 1, .color = p.sub.alpha(0) });
-        }
-        if (s.previewing) {
-            ui.text(c, "Open in Browser", .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
-            ui.kbd(c, results.mod ++ "↩");
-            ui.div(c).w(1).h(14).bg(p.hair).end();
-            ui.text(c, "Back", .{ .size = 12, .color = p.sub.alpha(0.8) });
-            ui.kbd(c, "esc");
-            return;
         }
         if (s.res.n == 0) return;
         ui.text(c, s.res.rows[@min(s.sel, s.res.n - 1)].kind.action(), .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
@@ -601,51 +484,13 @@ pub const Nanolight = struct {
                 s.go(s.index.apps.items[r.app].path);
             },
             .file => s.go(s.found.entries[r.file].path()),
-            .ask_grok, .ask_claude, .search_x => s.go(results.url(&s.url_buf, r.kind, s.query.text())),
-            .search_web => s.search(s.query.text(), !s.searches_out),
             .settings => s.openSettings(),
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
-            .suggest => {
-                // Its words fill the field, as a search box's would.
-                s.query.set(s.web.get(r.web));
-                s.search(s.query.text(), !s.searches_out);
-            },
         }
-    }
-
-    /// ⌘↩ on the selected row: a search goes where Return doesn't send it.
-    fn activateOut(s: *Nanolight, c: *ui.Context) void {
-        if (s.res.n == 0) return;
-        const r = s.res.rows[@min(s.sel, s.res.n - 1)];
-        switch (r.kind) {
-            .search_web => s.search(s.query.text(), s.searches_out),
-            .suggest => s.search(s.web.get(r.web), s.searches_out),
-            else => s.activate(c),
-        }
-    }
-
-    /// Google's page for `words`: in the panel when `in_panel` and the host
-    /// can show it there, else in the browser.
-    fn search(s: *Nanolight, words: []const u8, in_panel: bool) void {
-        const h = s.host orelse return;
-        const u = results.url(&s.preview_buf, .search_web, words);
-        const show = (if (in_panel) h.preview else null) orelse return s.go(u);
-        s.preview_url = u;
-        s.previewing = true;
-        s.preview_q = std.hash.Wyhash.hash(0, s.query.text());
-        show(h.ctx, u);
     }
 
     pub fn openSettings(s: *Nanolight) void {
-        s.back();
         s.settings_ui.show();
-    }
-
-    /// The rows again, the page gone.
-    pub fn back(s: *Nanolight) void {
-        if (!s.previewing) return;
-        s.previewing = false;
-        if (s.host) |h| if (h.preview) |f| f(h.ctx, null);
     }
 
     fn go(s: *Nanolight, target: []const u8) void {

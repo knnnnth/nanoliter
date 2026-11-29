@@ -11,8 +11,6 @@ pub var box: SettingsHost = .{
     .apply = @import("main.zig").applyChoice,
     .record = @import("main.zig").recordKey,
     .login = @import("main.zig").loginItem,
-    .suggest = suggest,
-    .searches_out = searchesOut,
     .theme = theme,
     .menu_bar = menuBar,
     .welcome = welcome,
@@ -27,16 +25,6 @@ fn l(ctx: *anyopaque) *Live {
 
 fn choice(ctx: *anyopaque) shortcut.Choice {
     return l(ctx).choice;
-}
-
-fn suggest(ctx: *anyopaque, on: bool) void {
-    var item: nanoui.menu.Item = undefined;
-    item.checked = on;
-    l(ctx).toggleSuggest(&item);
-}
-
-fn searchesOut(ctx: *anyopaque, on: bool) void {
-    l(ctx).setSearchesOut(on);
 }
 
 /// The panel's tint: a `Theme`'s name ("system" when unset).
@@ -55,7 +43,6 @@ fn theme(ctx: *anyopaque, t: Theme) void {
 /// What Settings keeps on this machine alone, at launch.
 pub fn load(s: *@import("view.zig").Nanolight, kv: nanoui.kv.Store, gpa: @import("std").mem.Allocator) void {
     s.theme = palette.loadTheme(kv, gpa);
-    s.claude_on = @import("settings_view.zig").loadClaude(kv, gpa);
 }
 
 fn menuBar(ctx: *anyopaque, set: ?bool) bool {

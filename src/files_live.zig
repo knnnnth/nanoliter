@@ -2,11 +2,11 @@
 const std = @import("std");
 const nanoui = @import("nanoui");
 const files = @import("files.zig");
-const suggest = @import("suggest.zig");
 const Live = @import("main.zig").Live;
 const mac = @import("builtin").os.tag == .macos;
+const pause_ms = 90;
 
-/// File lookups share the suggestions' pause and keep at most one worker.
+/// File lookups pause briefly while typing and keep at most one worker.
 pub fn askFiles(ctx: *anyopaque, q: []const u8) void {
     if (!mac or q.len >= files.max_path) return;
     const l: *Live = @ptrCast(@alignCast(ctx));
@@ -14,7 +14,7 @@ pub fn askFiles(ctx: *anyopaque, q: []const u8) void {
     l.files.len = q.len;
     l.files.epoch +%= 1;
     l.files.waiting += 1;
-    nanoui.App.after(suggest.pause_ms, l, struct {
+    nanoui.App.after(pause_ms, l, struct {
         fn f(c: ?*anyopaque) callconv(.c) void {
             const live: *Live = @ptrCast(@alignCast(c.?));
             live.files.waiting -= 1;

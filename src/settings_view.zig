@@ -14,11 +14,11 @@ const Choice = shortcut.Choice;
 const Palette = panel.Palette;
 const mac = @import("builtin").os.tag == .macos;
 
-const RowKind = enum { choice, suggest, files, browser, claude, login, menu_bar, welcome, quit, theme };
+const RowKind = enum { choice, files, login, menu_bar, welcome, quit, theme };
 const Theme = @import("palette.zig").Theme;
 
 /// As tall as its sections, never past the window.
-pub const height: f32 = if (mac) 520 else 440;
+pub const height: f32 = if (mac) 420 else 360;
 
 pub const Settings = struct {
     open: bool = false,
@@ -32,11 +32,7 @@ pub const Settings = struct {
     /// last wasn't fit (no ⌘, ⌥ or ⌃).
     recording: bool = false,
     refused: bool = false,
-    suggest: bool = true,
     files: bool = false,
-    /// Return sends searches to the browser (`Nanolight.searches_out`).
-    browser: bool = false,
-    claude: bool = false,
     login: bool = false,
     menu_bar: bool = true,
 
@@ -57,10 +53,7 @@ pub const Settings = struct {
     }
 
     fn pull(s: *Settings, n: *panel.Nanolight) void {
-        s.suggest = n.suggest_on;
         s.files = n.files_on;
-        s.browser = n.searches_out;
-        s.claude = n.claude_on;
         const h = s.hooks(n) orelse return;
         s.menu_bar = h.menu_bar(h.ctx, null);
         s.choice = h.choice(h.ctx);
@@ -121,11 +114,10 @@ pub const Settings = struct {
         defer col.end();
         label(c, p, "Open Nanoliter with");
         s.choices(c, n, p);
-        label(c, p, "Search");
-        s.switchRow(c, n, p, rows, .suggest, "Google Suggestions");
-        if (mac) s.switchRow(c, n, p, rows, .files, "File Search");
-        if (mac) s.switchRow(c, n, p, rows, .browser, "Open Searches in Browser");
-        s.switchRow(c, n, p, rows, .claude, "Ask Claude");
+        if (mac) {
+            label(c, p, "Search");
+            s.switchRow(c, n, p, rows, .files, "File Search");
+        }
         label(c, p, "This " ++ @import("results.zig").machine);
         s.switchRow(c, n, p, rows, .login, "Open at Login");
         if (mac) s.switchRow(c, n, p, rows, .menu_bar, "Show in Menu Bar");
@@ -200,10 +192,7 @@ pub const Settings = struct {
         ui.text(c, title, .{ .size = 13.5, .weight = .medium, .color = p.text });
         ui.spacer(c);
         mark(c, p, switch (kind) {
-            .suggest => s.suggest,
             .files => s.files,
-            .browser => s.browser,
-            .claude => s.claude,
             .login => s.login,
             .menu_bar => s.menu_bar,
             else => false,
@@ -225,28 +214,11 @@ pub const Settings = struct {
     fn flip(s: *Settings, n: *panel.Nanolight, kind: RowKind) void {
         const h = s.hooks(n);
         switch (kind) {
-            .suggest => {
-                n.suggest_on = !n.suggest_on;
-                s.suggest = n.suggest_on;
-                n.built = 1;
-                if (h) |host| host.suggest(host.ctx, s.suggest);
-            },
             .files => {
                 n.files_on = !n.files_on;
                 s.files = n.files_on;
                 n.built = 1;
                 if (n.kv) |kv| kv.set(@import("files.zig").enabled_key, if (n.files_on) "1" else "0") catch {};
-            },
-            .browser => {
-                n.searches_out = !n.searches_out;
-                s.browser = n.searches_out;
-                if (h) |host| host.searches_out(host.ctx, s.browser);
-            },
-            .claude => {
-                n.claude_on = !n.claude_on;
-                s.claude = n.claude_on;
-                n.built = 1;
-                if (n.kv) |kv| kv.set(claude_key, if (n.claude_on) "1" else "0") catch {};
             },
             .login => {
                 const next = !s.login;
@@ -339,7 +311,7 @@ pub const Settings = struct {
         switch (kind) {
             // ←/→ step through the four; Return records one's own.
             .choice => if (mac) s.record(n, !s.recording) else s.nudge(n, rowList(), 1),
-            .suggest, .files, .browser, .claude, .login, .menu_bar => s.flip(n, kind),
+            .files, .login, .menu_bar => s.flip(n, kind),
             .welcome => if (h) |host| {
                 s.hide();
                 host.welcome(host.ctx);
@@ -350,21 +322,11 @@ pub const Settings = struct {
     }
 };
 
-/// Claude's row: off unless Settings turned it on.
-const claude_key = "nanolight.claude";
-
-/// Whether it was turned on, at launch.
-pub fn loadClaude(kv: nanoui.kv.Store, gpa: std.mem.Allocator) bool {
-    const v = kv.get(gpa, claude_key) catch null orelse return false;
-    defer gpa.free(v);
-    return std.mem.eql(u8, v, "1");
-}
-
 fn rowList() []const RowKind {
     return if (mac)
-        &.{ .choice, .suggest, .files, .browser, .claude, .login, .menu_bar, .welcome, .quit, .theme }
+        &.{ .choice, .files, .login, .menu_bar, .welcome, .quit, .theme }
     else
-        &.{ .choice, .suggest, .claude, .login, .welcome, .quit, .theme };
+        &.{ .choice, .login, .welcome, .quit, .theme };
 }
 
 fn isSel(rows: []const RowKind, sel: usize, kind: RowKind) bool {

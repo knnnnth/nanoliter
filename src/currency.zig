@@ -8,7 +8,7 @@ const std = @import("std");
 pub const fresh_s: i64 = 24 * 60 * 60;
 /// A longer answer is not read.
 pub const max_bytes = 8 * 1024;
-/// How long typing pauses before asking, as suggest.zig does.
+/// How long typing pauses before asking.
 pub const pause_ms = 90;
 
 /// ISO codes Frankfurter publishes (ECB). Anything else is not a conversion.

@@ -2,7 +2,6 @@
 const std = @import("std");
 const Index = @import("apps.zig").Index;
 const view = @import("view.zig");
-const suggest = @import("suggest.zig");
 const results = @import("results.zig");
 
 test "files and extra section heads fit the original window" {
@@ -16,15 +15,9 @@ test "files and extra section heads fit the original window" {
     var s: view.Nanolight = .{ .index = &ix, .files_on = true };
     defer s.query.deinit();
     defer s.found.deinit();
-    // Settings adds a fifth head; "a" matches all six apps without it.
     for ([_][]const u8{ "settings", "a" }) |q| {
         s.query.set(q);
         s.rebuild();
-        var four: suggest.List = .{};
-        for (0..4) |i| {
-            var buf: [64]u8 = undefined;
-            four.push(try std.fmt.bufPrint(&buf, "{s}{d}", .{ q, i }));
-        }
         for ([_]bool{ false, true }) |exact| {
             var found: @import("files.zig").List = .{ .allocator = gpa, .exact = exact };
             defer found.deinit();
@@ -33,7 +26,6 @@ test "files and extra section heads fit the original window" {
                 found.add(try std.fmt.bufPrint(&path, "/tmp/settings{d}", .{i}), false, .{ .score = 0 });
             }
             s.filesAnswered(q, &found);
-            s.answered(q, &four);
             try std.testing.expect(s.height() <= view.max_height);
             var apps: usize = 0;
             var file_heads: usize = 0;
@@ -46,13 +38,6 @@ test "files and extra section heads fit the original window" {
             try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, q, "settings")) 1 else 6), apps);
             try std.testing.expectEqual(@as(usize, 1), file_heads);
             if (exact) try std.testing.expectEqual(results.Kind.file, s.res.rows[0].kind);
-            try std.testing.expectEqual(results.Kind.ask_grok, s.res.rows[s.res.n - 2].kind);
-            try std.testing.expectEqual(results.Kind.search_x, s.res.rows[s.res.n - 1].kind);
-            var google: usize = 0;
-            for (s.res.slice()) |row| {
-                if (row.kind == .search_web) google += 1;
-            }
-            try std.testing.expectEqual(@as(usize, 1), google);
         }
     }
 }
@@ -157,29 +142,22 @@ test "apps, panes, files, Google and Ask & Search share the window budget" {
         found.add(try std.fmt.bufPrint(&path, "/tmp/login{d}", .{i}), false, .{ .score = 1 });
     }
     s.filesAnswered("login", &found);
-    var web: suggest.List = .{};
-    for ([_][]const u8{ "login mac", "login windows", "login iphone", "login help" }) |q| web.push(q);
-    s.answered("login", &web);
     var heads: usize = 0;
     var apps = false;
     var panes = false;
     var files = false;
-    var google = false;
-    var ask = false;
     for (s.res.slice(), 0..) |row, i| {
         if (s.res.section(i) != null) heads += 1;
         switch (row.kind) {
             .app => apps = true,
             .pane => panes = true,
             .file => files = true,
-            .search_web => google = true,
-            .ask_grok => ask = true,
             else => {},
         }
     }
-    try t.expect(apps and panes and files and google and ask);
-    try t.expectEqual(@as(usize, 5), heads);
-    try t.expectEqual(results.max_rows - 2, s.res.n);
+    try t.expect(apps and panes and files);
+    try t.expectEqual(@as(usize, 3), heads);
+    try t.expect(s.res.n <= results.max_rows);
     try t.expect(s.height() <= view.max_height);
 }
 

@@ -1,12 +1,11 @@
-//! Nanolight, after Peekalight: a launcher that opens over everything on
+//! Nanoliter: a local launcher for the Mac that opens over everything on
 //! ⌘Space, or the key picked in its welcome (onboard.zig), or from its
-//! menu bar icon; finds apps as you type (initials
-//! too: "ss" is System Settings), answers math, and hands anything else to
-//! Grok, X or Google, with Google's completions of it (suggest.zig) and its
-//! results in the panel (preview.zig). Its panel is the system's vibrancy
-//! (NSVisualEffectView, as launchers use), nanoui drawing on it.
-//! It lives in the menu bar: no Dock icon, nothing drawn while idle.
-//! `zig build run`, or `zig build app` and open zig-out/Nanolight.app.
+//! menu bar icon; finds apps as you type (initials too: "ss" is System
+//! Settings), answers math and currency conversions, and opens files.
+//! Its panel is the system's vibrancy (NSVisualEffectView, as launchers use),
+//! nanoui drawing on it. It lives in the menu bar: no Dock icon, nothing
+//! drawn while idle.
+//! `zig build run`, or `zig build app` and copy zig-out/Nanoliter.app to /Applications.
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
@@ -18,19 +17,13 @@ const Nanolight = view.Nanolight;
 const hotkey = @import("hotkey.zig");
 const shortcut = @import("shortcut.zig");
 const Onboard = @import("onboard.zig").Onboard;
-const suggest = @import("suggest.zig");
-/// The panel's window, the page in it and clicks through it: the Mac's own,
+/// The panel's window and clicks through it: the Mac's own,
 /// or Windows' and Linux's (panel_pc.zig, pc_stubs.zig).
 const panel = if (mac) @import("panel_mac.zig") else @import("panel_pc.zig");
-const preview_mod = if (mac) @import("preview.zig") else @import("pc_stubs.zig");
-const Preview = preview_mod.Preview;
 const single = @import("single.zig");
 const ClickThrough = if (mac) @import("clickthrough.zig").ClickThrough else @import("pc_stubs.zig").ClickThrough;
 const Recorder = if (mac) @import("recorder.zig").Recorder else @import("pc_stubs.zig").Recorder;
 const rc = @import("raycast_live.zig");
-const suggest_key = "nanolight.suggest";
-/// "1": Return opens searches in the browser (issue #10).
-const searches_out_key = "nanolight.searches_out";
 /// "0": no menu bar icon (issue #8).
 const menu_bar_key = "nanoliter.menu_bar";
 
@@ -55,16 +48,10 @@ pub const Live = struct {
     kv: nanoui.kv.Store,
     choice: shortcut.Choice = .cmd_space,
     window: ?*nanoui.Window = null,
-    preview: Preview = .{},
     /// Clicks outside the panel go to what is under it (clickthrough.zig).
     through: ClickThrough = .{},
     /// A key of one's own, being recorded in Settings (recorder.zig).
     recorder: Recorder = .{},
-    /// The words Google is to be asked about once typing pauses, and how
-    /// many pauses are still being waited out (only the last one asks).
-    asking: [suggest.max_len]u8 = undefined,
-    asking_len: usize = 0,
-    waiting: u32 = 0,
     files: @import("files_live.zig").State = .{},
     tray: ?*nanoui.Tray = null,
     /// Raycast extensions: the command running in the panel (raycast_live.zig).
@@ -79,7 +66,7 @@ pub const Live = struct {
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
         bind.box.ctx = l;
-        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .suggest = ask, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .preview = if (mac) showPage else null, .settings = &bind.box };
+        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .settings = &bind.box };
     }
 
     fn open(ctx: *anyopaque, target: []const u8) void {
@@ -102,38 +89,7 @@ pub const Live = struct {
         }
     }
 
-    /// Google is asked once typing pauses (`suggest.pause_ms`).
-    fn ask(ctx: *anyopaque, query: []const u8) void {
-        const l: *Live = @ptrCast(@alignCast(ctx));
-        const q = std.mem.trim(u8, query, " ");
-        if (q.len > suggest.max_len) return;
-        @memcpy(l.asking[0..q.len], q);
-        l.asking_len = q.len;
-        l.waiting += 1;
-        nanoui.App.after(suggest.pause_ms, l, struct {
-            fn f(c: ?*anyopaque) callconv(.c) void {
-                const live: *Live = @ptrCast(@alignCast(c.?));
-                live.waiting -= 1;
-                if (live.waiting == 0) live.send();
-            }
-        }.f);
-    }
-
-    fn send(l: *Live) void {
-        const q = l.asking[0..l.asking_len];
-        // Typed on, or turned off, while it waited.
-        if (!l.s.suggest_on or !suggest.same(q, l.s.query.text())) return;
-        const a = l.app.gpa.create(Ask) catch return l.s.unanswered(q);
-        a.* = .{ .live = l, .len = q.len };
-        @memcpy(a.text[0..q.len], q);
-        var buf: [512]u8 = undefined;
-        nanoui.http.fetch(l.app.gpa, .{
-            .url = suggest.url(&buf, q),
-            .headers = &.{.{ .name = "Accept", .value = "application/json" }},
-            .timeout = 4,
-        }, a, Ask.done);
-    }
-    /// Currency is asked once typing pauses, as Google's completions are.
+    /// Currency is asked once typing pauses.
     fn askRates(ctx: *anyopaque, amount: f64, from: []const u8, to: []const u8) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         if (from.len != 3 or to.len != 3) return;
@@ -147,42 +103,6 @@ pub const Live = struct {
                 pending.send();
             }
         }.f);
-    }
-
-
-    /// A search's page in the panel, or (null) not.
-    fn showPage(ctx: *anyopaque, url: ?[]const u8) void {
-        const l: *Live = @ptrCast(@alignCast(ctx));
-        const w = l.window orelse return;
-        if (url) |u| panel.showPage(&l.preview, w, u, l.s.last_h) else panel.hidePage(&l.preview, w);
-    }
-
-    /// Escape or ⌘↩ while the page has the keys.
-    fn pageKey(ctx: *anyopaque, key: preview_mod.Key) void {
-        const l: *Live = @ptrCast(@alignCast(ctx));
-        switch (key) {
-            .escape => l.s.back(),
-            .open_out => {
-                var buf: [2048]u8 = undefined;
-                const target = l.preview.current(&buf) orelse l.s.preview_url;
-                open(l, target);
-                hide(l);
-            },
-        }
-        if (l.window) |w| w.redraw();
-    }
-
-    pub fn toggleSuggest(l: *Live, item: *nanoui.menu.Item) void {
-        l.s.suggest_on = item.checked;
-        l.kv.set(suggest_key, if (item.checked) "1" else "0") catch {};
-        // The rows again, with or without them.
-        l.s.built = 1;
-        if (l.window) |w| w.redraw();
-    }
-
-    pub fn setSearchesOut(l: *Live, on: bool) void {
-        l.s.searches_out = on;
-        l.kv.set(searches_out_key, if (on) "1" else "0") catch {};
     }
 
     /// Whether the menu bar icon shows; `set` shows or hides it. Hidden,
@@ -209,7 +129,6 @@ pub const Live = struct {
             .{ .label = "Settings…", .accelerator = "Cmd+,", .click = .of(l, Live.menuSettings) },
             .{ .label = "Open Nanoliter", .click = .of(l, Live.menuShow) },
             .{ .label = "Welcome…", .click = .of(l, Live.welcome) },
-            .{ .label = "Google Suggestions", .kind = .checkbox, .checked = l.s.suggest_on, .click = .of(l, Live.toggleSuggest) },
             .separator,
             .{ .label = "Quit Nanoliter", .role = .quit },
         }) catch {};
@@ -242,7 +161,7 @@ pub const Live = struct {
         const l: *Live = @ptrCast(@alignCast(ctx));
         // The panel grew or shrank under a still pointer.
         l.through.update();
-        if (l.window) |w| panel.resize(w, h, &l.preview);
+        if (l.window) |w| panel.resize(w, h);
     }
 
     fn toggle(ctx: *anyopaque) void {
@@ -362,24 +281,6 @@ pub const Live = struct {
     }
 };
 
-/// A question to Google on its way: the words it is about.
-const Ask = struct {
-    live: *Live,
-    text: [suggest.max_len]u8 = undefined,
-    len: usize,
-
-    fn done(a: *Ask, r: nanoui.http.Response) void {
-        const l = a.live;
-        defer l.app.gpa.destroy(a);
-        defer if (l.window) |w| w.redraw();
-        var arena: std.heap.ArenaAllocator = .init(l.app.gpa);
-        defer arena.deinit();
-        var list: suggest.List = .{};
-        if (r.status != 200 or !suggest.decode(arena.allocator(), r.body, a.text[0..a.len], &list)) return l.s.unanswered(a.text[0..a.len]);
-        l.s.answered(a.text[0..a.len], &list);
-    }
-};
-
 /// A currency conversion on its way: amount and the two codes.
 const AskRates = struct {
     live: *Live,
@@ -468,15 +369,6 @@ pub fn main(init: std.process.Init) !void {
     };
     s.host = live.host();
     @import("files_live.zig").load(&live);
-    // Google's completions are on unless turned off in Settings.
-    if (kv.get(init.gpa, suggest_key) catch null) |v| {
-        defer init.gpa.free(v);
-        s.suggest_on = !std.mem.eql(u8, v, "0");
-    }
-    if (kv.get(init.gpa, searches_out_key) catch null) |v| {
-        defer init.gpa.free(v);
-        s.searches_out = std.mem.eql(u8, v, "1");
-    }
     @import("settings_bind.zig").load(&s, kv, init.gpa);
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.
@@ -501,7 +393,6 @@ pub fn main(init: std.process.Init) !void {
     panel.setup(app, live.window.?, &s, if (o.active) o.height() else s.height());
     live.useKey(live.choice);
     live.through = .{ .window = live.window, .height = &s.last_h };
-    live.preview.watch(.{ .ctx = &live, .func = Live.pageKey });
     o.hooks = live.hooks();
     // The first run: the welcome, in the panel.
     if (!shortcut.onboarded(kv)) o.start(live.choice);
