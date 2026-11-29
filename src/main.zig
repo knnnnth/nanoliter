@@ -401,7 +401,6 @@ pub fn main(init: std.process.Init) !void {
     var s: Nanolight = .{ .index = &index, .kv = kv, .onboard = &o, .file_search = .init(init.gpa, null) };
     defer s.query.deinit();
     defer s.found.deinit();
-    defer s.file_search.deinit();
     var live: Live = .{
         .app = app,
         .s = &s,
@@ -411,6 +410,8 @@ pub fn main(init: std.process.Init) !void {
         .env = init.environ_map,
     };
     s.host = live.host();
+    @import("files_live.zig").initFileSearch(&live);
+    defer @import("files_live.zig").deinitFileSearch(&live);
     @import("settings_bind.zig").load(&s, kv, init.gpa);
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.

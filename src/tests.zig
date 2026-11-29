@@ -29,6 +29,7 @@ test {
             _ = @import("ime_level.zig");
             _ = @import("hotkey_mac.zig");
             _ = @import("recorder.zig");
+            _ = @import("mdquery_mac.zig");
         },
         .windows => {
             _ = @import("apps_win.zig");

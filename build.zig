@@ -31,6 +31,8 @@ pub fn build(b: *std.Build) void {
         .macos => {
             // Its hot key (⌘Space from any app, or the key its welcome picks) is Carbon's.
             exe.root_module.linkFramework("Carbon", .{});
+            // In-process Spotlight File search (MDQuery / MDItem).
+            exe.root_module.linkFramework("CoreServices", .{});
             // Opening at login, from its welcome (SMAppService).
             exe.root_module.linkFramework("ServiceManagement", .{});
         },
@@ -66,6 +68,7 @@ pub fn build(b: *std.Build) void {
     // be one (as a .zig file it would belong to nanoui's module too).
     const icons = b.addWriteFiles().addCopyFile(nanoui_dep.path("src/ui/icons.zig"), "icons.txt");
     tests.root_module.addAnonymousImport("nanoui_icons", .{ .root_source_file = icons });
+    if (os == .macos) tests.root_module.linkFramework("CoreServices", .{});
     if (os == .windows) for ([_][]const u8{ "user32", "gdi32", "shell32", "advapi32", "dwmapi", "ole32" }) |lib| tests.root_module.linkSystemLibrary(lib, .{});
     // zig-out/bin/nanoliter-tests: the tests, to run on another machine.
     b.step("test-bin", "Install the tests as zig-out/bin/nanoliter-tests").dependOn(&b.addInstallArtifact(tests, .{ .dest_sub_path = if (os == .windows) "nanoliter-tests.exe" else "nanoliter-tests" }).step);

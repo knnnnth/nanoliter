@@ -243,108 +243,108 @@ pub fn excluded(path: []const u8, extra: []const u8) bool {
     return false;
 }
 
-pub const Tier = enum { exact, prefix, word, subsequence };
+pub const Tier = enum { exact, prefix, word, contains, subsequence };
 
-/// Literal, case/diacritic-insensitive queries, never shell text.
+/// Literal, case/diacritic-insensitive Spotlight filename queries (`kMDItemFSName`),
+/// never shell text. Rejects input that cannot be encoded literally rather than
+/// broadening the search.
 pub fn predicate(buf: []u8, query: []const u8, tier: Tier) ?[]const u8 {
+    if (!filenameEligible(query)) return null;
     var w: std.Io.Writer = .fixed(buf);
     w.writeAll("kMDItemFSName == \"") catch return null;
     w.writeAll(switch (tier) {
         .exact, .prefix => "",
         .word => "* ",
-        .subsequence => "*",
+        .contains, .subsequence => "*",
     }) catch return null;
     var i: usize = 0;
     while (i < query.len) {
         const len = std.unicode.utf8ByteSequenceLength(query[i]) catch return null;
         if (i + len > query.len) return null;
+        _ = std.unicode.utf8Decode(query[i..][0..len]) catch return null;
         if (len == 1 and (query[i] == '"' or query[i] == '*' or query[i] == '\\' or query[i] == '?')) w.writeByte('\\') catch return null;
         w.writeAll(query[i..][0..len]) catch return null;
         if (tier == .subsequence) w.writeByte('*') catch return null;
         i += len;
     }
-    if (tier == .prefix or tier == .word) w.writeByte('*') catch return null;
+    if (tier == .prefix or tier == .word or tier == .contains) w.writeByte('*') catch return null;
     w.writeAll("\"cd") catch return null;
     return w.buffered();
 }
 
-/// Bounded tiers share one two-second deadline and one ranked, deduplicated list.
-pub fn find(io: std.Io, query: []const u8, locations: []const u8, extra: []const u8, out: *List) bool {
-    out.deinit();
-    if (!eligible(query)) return false;
-    var arena: std.heap.ArenaAllocator = .init(std.heap.page_allocator);
-    defer arena.deinit();
-    const a = arena.allocator();
-    var argv: std.ArrayList([]const u8) = .empty;
-    argv.append(a, "/usr/bin/mdfind") catch return false;
-    var lines = std.mem.tokenizeScalar(u8, if (std.mem.trim(u8, locations, " \r\n\t").len == 0) home() else locations, '\n');
+/// Owned, expanded directory roots for a single `MDQuerySetSearchScope` call.
+pub const RootScope = struct {
+    allocator: std.mem.Allocator,
+    items: std.ArrayList([]u8) = .empty,
+
+    pub fn deinit(s: *RootScope) void {
+        for (s.items.items) |p| s.allocator.free(p);
+        s.items.deinit(s.allocator);
+    }
+};
+
+pub const ResolveRootsError = error{ NoUsableRoots, OutOfMemory };
+
+/// Expands `locations` into absolute directory roots for `MDQuerySetSearchScope`.
+/// Blank configuration defaults to `default_root` (home); an explicit non-blank
+/// list that yields zero usable roots returns `error.NoUsableRoots` and never
+/// falls back to an unscoped search (`nanolight-7z9.2`).
+pub fn resolveRootsWithDefault(allocator: std.mem.Allocator, locations: []const u8, default_root: []const u8) ResolveRootsError!RootScope {
+    var scope: RootScope = .{ .allocator = allocator };
+    errdefer scope.deinit();
+
+    const trimmed = std.mem.trim(u8, locations, " \r\n\t");
+    if (trimmed.len == 0) {
+        if (default_root.len == 0 or default_root[0] != '/') return error.NoUsableRoots;
+        const clean = if (default_root.len > 1) std.mem.trimEnd(u8, default_root, "/") else default_root;
+        try scope.items.append(allocator, try allocator.dupe(u8, clean));
+        return scope;
+    }
+
+    var lines = std.mem.tokenizeScalar(u8, trimmed, '\n');
     while (lines.next()) |line| {
+        const entry = std.mem.trim(u8, line, " \r\t");
+        if (entry.len == 0) continue;
         var buf: [max_path]u8 = undefined;
-        const path = expand(&buf, std.mem.trim(u8, line, " \r\t")) orelse continue;
-        if (path.len == 0 or path[0] != '/') continue;
-        const owned = a.dupe(u8, path) catch return false;
-        argv.appendSlice(a, &.{ "-onlyin", owned }) catch return false;
+        const expanded = expandWithHome(&buf, entry, default_root) orelse continue;
+        if (expanded.len == 0 or expanded[0] != '/') continue;
+        const clean = if (expanded.len > 1) std.mem.trimEnd(u8, expanded, "/") else expanded;
+        var dup = false;
+        for (scope.items.items) |existing| {
+            if (std.mem.eql(u8, existing, clean)) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) continue;
+        try scope.items.append(allocator, try allocator.dupe(u8, clean));
     }
-    if (argv.items.len == 1) return false;
-    const deadline = std.Io.Clock.awake.now(io).toMilliseconds() + 2000;
-    argv.append(a, "") catch return false;
-    var ok = false;
-    for ([_]Tier{ .exact, .prefix, .word, .subsequence }) |tier| {
-        const now = std.Io.Clock.awake.now(io).toMilliseconds();
-        if (now >= deadline) break;
-        var pred_buf: [2048]u8 = undefined;
-        argv.items[argv.items.len - 1] = predicate(&pred_buf, query, tier) orelse return false;
-        ok = collect(io, argv.items, query, extra, out, @min(deadline, now + 500)) or ok;
-    }
-    return ok;
+
+    if (scope.items.items.len == 0) return error.NoUsableRoots;
+    return scope;
 }
 
-fn collect(io: std.Io, argv: []const []const u8, query: []const u8, extra: []const u8, out: *List, deadline: i64) bool {
-    var child = std.process.spawn(io, .{ .argv = argv, .stdin = .ignore, .stdout = .pipe, .stderr = .ignore }) catch return false;
-    defer child.kill(io);
-    var read_buf: [8192]u8 = undefined;
-    var path_buf: [max_path]u8 = undefined;
-    var used: usize = 0;
+pub fn resolveRoots(allocator: std.mem.Allocator, locations: []const u8) ResolveRootsError!RootScope {
+    return resolveRootsWithDefault(allocator, locations, home());
+}
+
+fn expandWithHome(buf: []u8, path: []const u8, home_dir: []const u8) ?[]const u8 {
+    if (!std.mem.startsWith(u8, path, "~")) return path;
+    if (path.len > 1 and path[1] != '/') return null;
+    if (home_dir.len == 0) return null;
+    return std.fmt.bufPrint(buf, "{s}{s}", .{ home_dir, path[1..] }) catch null;
+}
+
+/// Counts valid UTF-8 codepoints in `s` (returns `null` on invalid UTF-8).
+pub fn utf8Count(s: []const u8) ?usize {
     var count: usize = 0;
-    var total: usize = 0;
-    var oversized = false;
-    // A wall-clock deadline also bounds a process that keeps producing output.
-    while (count < 256 and total < 256 * max_path) {
-        const remaining = deadline - std.Io.Clock.awake.now(io).toMilliseconds();
-        if (remaining <= 0) break;
-        var fds = [_]std.posix.pollfd{.{ .fd = child.stdout.?.handle, .events = std.posix.POLL.IN, .revents = 0 }};
-        if ((std.posix.poll(&fds, @intCast(@min(remaining, 20))) catch return false) == 0) continue;
-        const n = std.c.read(child.stdout.?.handle, &read_buf, read_buf.len);
-        if (n < 0) return false;
-        if (n == 0) {
-            if (used > 0 and !oversized) candidate(io, out, query, path_buf[0..used], extra);
-            return true;
-        }
-        total += @intCast(n);
-        for (read_buf[0..@intCast(n)]) |c| {
-            if (c == '\n') {
-                if (std.Io.Clock.awake.now(io).toMilliseconds() >= deadline) return count > 0;
-                count += 1;
-                if (!oversized) candidate(io, out, query, path_buf[0..used], extra);
-                used = 0;
-                oversized = false;
-                if (count == 256) return true;
-            } else if (used < path_buf.len) {
-                path_buf[used] = c;
-                used += 1;
-            } else oversized = true;
-        }
+    var i: usize = 0;
+    while (i < s.len) {
+        const len = std.unicode.utf8ByteSequenceLength(s[i]) catch return null;
+        if (i + len > s.len) return null;
+        _ = std.unicode.utf8Decode(s[i..][0..len]) catch return null;
+        i += len;
+        count += 1;
     }
-    return count > 0;
-}
-
-fn candidate(io: std.Io, out: *List, query: []const u8, path: []const u8, extra: []const u8) void {
-    if (path.len == 0 or path[0] != '/' or excluded(path, extra)) return;
-    for (out.entries[0..out.n]) |*e| if (std.mem.eql(u8, e.path(), path)) return;
-    // Spotlight also folds diacritics, which the ASCII matcher does not.
-    // Keep those matches below the tiers it can score and highlight.
-    const m = search.score(query, std.fs.path.basename(path)) orelse search.Match{ .score = 0 };
-    if (out.n == max_rows and m.score <= out.entries[out.n - 1].match.score) return;
-    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return;
-    out.add(path, st.kind == .directory, m);
+    return count;
 }

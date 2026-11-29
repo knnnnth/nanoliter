@@ -90,14 +90,44 @@ test "file tiers merge duplicates and keep exact names against many subsequences
     try std.testing.expectEqualStrings(exact, late.entries[0].path());
 }
 
-test "Spotlight predicates prioritize literal names before subsequences" {
+test "Spotlight predicates prioritize literal names before subsequences and reject unencodable input" {
     const files = @import("files.zig");
     var buf: [2048]u8 = undefined;
     try std.testing.expectEqualStrings("kMDItemFSName == \"readme\"cd", files.predicate(&buf, "readme", .exact).?);
     try std.testing.expectEqualStrings("kMDItemFSName == \"readme*\"cd", files.predicate(&buf, "readme", .prefix).?);
     try std.testing.expectEqualStrings("kMDItemFSName == \"* readme*\"cd", files.predicate(&buf, "readme", .word).?);
+    try std.testing.expectEqualStrings("kMDItemFSName == \"*readme*\"cd", files.predicate(&buf, "readme", .contains).?);
     try std.testing.expectEqualStrings("kMDItemFSName == \"*r*e*a*d*m*e*\"cd", files.predicate(&buf, "readme", .subsequence).?);
     try std.testing.expectEqualStrings("kMDItemFSName == \"a\\*\\?\\\"\\\\*\"cd", files.predicate(&buf, "a*?\"\\", .prefix).?);
+    // Reject invalid UTF-8, control chars, too-short queries, and tiny output buffers instead of broadening.
+    try std.testing.expect(files.predicate(&buf, "a", .exact) == null);
+    try std.testing.expect(files.predicate(&buf, "ab\ncd", .exact) == null);
+    try std.testing.expect(files.predicate(&buf, "ab\x00cd", .exact) == null);
+    try std.testing.expect(files.predicate(&buf, "\xff\xfe", .exact) == null);
+    var tiny: [8]u8 = undefined;
+    try std.testing.expect(files.predicate(&tiny, "readme", .exact) == null);
+}
+
+test "root scope defaults to home when blank and never falls back to unscoped when explicit list is unusable" {
+    const t = std.testing;
+    const files = @import("files.zig");
+    // Blank locations -> home default.
+    var blank = try files.resolveRootsWithDefault(t.allocator, "  \n\t ", "/Users/alice/");
+    defer blank.deinit();
+    try t.expectEqual(@as(usize, 1), blank.items.items.len);
+    try t.expectEqualStrings("/Users/alice", blank.items.items[0]);
+
+    // Explicit list expands `~`, trims slashes, deduplicates, and ignores unusable lines if at least one is valid.
+    var multi = try files.resolveRootsWithDefault(t.allocator, "~/Documents/\n/Applications\n~/Documents\nrelative/skip", "/Users/alice");
+    defer multi.deinit();
+    try t.expectEqual(@as(usize, 2), multi.items.items.len);
+    try t.expectEqualStrings("/Users/alice/Documents", multi.items.items[0]);
+    try t.expectEqualStrings("/Applications", multi.items.items[1]);
+
+    // Explicit list yielding zero usable roots returns error.NoUsableRoots (never unscoped).
+    try t.expectError(error.NoUsableRoots, files.resolveRootsWithDefault(t.allocator, "relative/only\n~bob/dir", "/Users/alice"));
+    // Blank locations with empty home also fails safely.
+    try t.expectError(error.NoUsableRoots, files.resolveRootsWithDefault(t.allocator, "", ""));
 }
 
 test "name search excludes the home Library subtree by default" {
