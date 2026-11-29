@@ -223,6 +223,12 @@ pub const Live = struct {
         w.redraw();
     }
 
+    fn showInitial(ctx: *anyopaque) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        const w = l.window orelse return;
+        if (!w.isVisible()) toggle(l);
+    }
+
     fn hooks(l: *Live) @import("onboard.zig").Hooks {
         return .{ .ctx = l, .apply = apply, .fix = fix, .login = login, .done = done };
     }
@@ -443,6 +449,6 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, v, "0")) _ = live.menuBar(false);
     }
     live.menu();
-    Live.toggle(&live);
+    panel.showOnLaunch(app, &live, Live.showInitial);
     try app.run();
 }

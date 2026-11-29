@@ -22,6 +22,10 @@ var hiding: bool = false;
 var show_gen: u64 = 0;
 var fallback_gen: u64 = 0;
 var hide_gen: u64 = 0;
+/// One-shot observer for `NSApplicationDidFinishLaunchingNotification` so the
+/// initial show waits until AppKit finishes launching and stays non-activating.
+var launch_observer: ?objc.Object = null;
+var launch_show: ?struct { ctx: *anyopaque, func: *const fn (*anyopaque) void } = null;
 
 pub fn adjust(o: *nanoui.WindowOptions, is_hidden: bool, h: f32) void {
     o.width = if (is_hidden) view.width else view.width + 2 * view.shadow_margin;
@@ -32,6 +36,11 @@ pub fn adjust(o: *nanoui.WindowOptions, is_hidden: bool, h: f32) void {
 pub fn setup(app: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, h: f32) void {
     // A menu bar app: no Dock icon, no menu bar of its own.
     _ = objc.msg(objc.BOOL, app.nsapp, "setActivationPolicy:", .{@as(objc.NSInteger, 1)});
+    // Skip nanoui's `activateIgnoringOtherApps:` on launch: the panel is a
+    // non-activating NSPanel, so keeping Nanoliter inactive leaves the
+    // underlying app active and restores keyboard focus as soon as the panel
+    // hides.
+    app.quiet = true;
     // The panel's own shadow, not the system's: a shadowed window in dark
     // mode gets a hard black outline round its pixels.
     s.margin = view.shadow_margin;
@@ -47,6 +56,42 @@ pub fn setup(app: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, h: f32) vo
         // Pinyin's candidates over the panel, not behind it (#39).
         _ = @import("ime_level.zig").answerWindowLevel(surface.nsview);
     }
+}
+
+/// Shows the panel once AppKit finishes launching: calling `makeKeyAndOrderFront:`
+/// before `finishLaunching` activates the app even on a non-activating NSPanel,
+/// leaving the previously focused app deactivated after the first dismiss.
+pub fn showOnLaunch(app: *nanoui.App, ctx: *anyopaque, func: *const fn (*anyopaque) void) void {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    launch_show = .{ .ctx = ctx, .func = func };
+    const nc = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
+    const Hook = struct {
+        fn launched(_: *nanoui.App, _: objc.Object) void {
+            nanoui.App.onMain(null, struct {
+                fn run(_: ?*anyopaque) callconv(.c) void {
+                    if (launch_observer) |obs| {
+                        launch_observer = null;
+                        const center = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
+                        objc.msg(void, center, "removeObserver:", .{obs});
+                        objc.release(obs);
+                    }
+                    if (launch_show) |cb| {
+                        launch_show = null;
+                        cb.func(cb.ctx);
+                    }
+                }
+            }.run);
+        }
+    };
+    var blk = objc.Block(nanoui.App, &.{objc.Object}).init(app, Hook.launched);
+    const obs = objc.msg(objc.Object, nc, "addObserverForName:object:queue:usingBlock:", .{
+        objc.nsString("NSApplicationDidFinishLaunchingNotification"),
+        app.nsapp,
+        @as(?objc.Object, null),
+        @as(*anyopaque, @ptrCast(&blk)),
+    });
+    launch_observer = objc.retain(obs);
 }
 
 /// The glass's corners to the theme's, as the panel's follow it.

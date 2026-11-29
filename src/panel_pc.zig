@@ -33,6 +33,10 @@ pub fn setup(_: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, _: f32) void
     x11.away = .{ .ctx = w, .func = hideAway };
 }
 
+pub fn showOnLaunch(_: *nanoui.App, ctx: *anyopaque, func: *const fn (*anyopaque) void) void {
+    func(ctx);
+}
+
 /// Whether the panel has the keys: on X11 by the window manager's word.
 pub fn focused(w: *nanoui.Window) bool {
     if (!windows) if (@import("hotkey_x11.zig").panelActive()) |active| return active;
