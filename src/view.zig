@@ -94,8 +94,6 @@ pub const Nanolight = struct {
     in_view: row_window.Window = .{},
     /// The query as it was shown: selected, so no completion after it yet.
     revealed: u64 = 0,
-    /// Said in the footer in place of the name, if set.
-    note: []const u8 = "",
     /// The first-run welcome, drawn while it is active.
     onboard: ?*@import("onboard.zig").Onboard = null,
     /// Local file search is opt-in on this Mac.
@@ -108,7 +106,6 @@ pub const Nanolight = struct {
     fx_failed: bool = false,
     /// Settings, drawn in the panel in place of the rows.
     settings_ui: settings_view.Settings = .{},
-    ext: ?*@import("raycast_view.zig").Ext = null,
 
     /// Called as it is shown: the query selected, the keys its own.
     pub fn reveal(s: *Nanolight) void {
@@ -124,7 +121,6 @@ pub const Nanolight = struct {
     /// The panel's height for what it shows.
     pub fn height(s: *const Nanolight) f32 {
         if (s.settings_ui.open) return settings_view.height;
-        if (s.ext) |e| if (e.open) return e.height();
         return rows_height;
     }
 
@@ -162,8 +158,6 @@ pub const Nanolight = struct {
             return;
         };
         if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
-        // A Raycast extension's command, while it runs (raycast_view.zig).
-        if (s.ext) |e| if (e.open) return e.panel(c, s, p);
 
         s.keys(c);
         const submitted = s.header(c, p);
@@ -442,7 +436,7 @@ pub const Nanolight = struct {
         const bar = ui.div(c).row().wFull().h(footer_h).px(16).gap(8).itemsCenter();
         defer bar.end();
         appIcon(c, 16);
-        ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.8) }, "{s} · {d} apps", .{ if (s.note.len > 0) s.note else "Nanoliter", s.index.apps.items.len });
+        ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.8) }, "Nanoliter · {d} apps", .{s.index.apps.items.len});
         ui.spacer(c);
         {
             ui.key(c, "settings-gear");

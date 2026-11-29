@@ -23,7 +23,6 @@ const panel = if (mac) @import("panel_mac.zig") else @import("panel_pc.zig");
 const single = @import("single.zig");
 const ClickThrough = if (mac) @import("clickthrough.zig").ClickThrough else @import("pc_stubs.zig").ClickThrough;
 const Recorder = if (mac) @import("recorder.zig").Recorder else @import("pc_stubs.zig").Recorder;
-const rc = @import("raycast_live.zig");
 /// "0": no menu bar icon (issue #8).
 const menu_bar_key = "nanoliter.menu_bar";
 
@@ -54,14 +53,7 @@ pub const Live = struct {
     recorder: Recorder = .{},
     files: @import("files_live.zig").State = .{},
     tray: ?*nanoui.Tray = null,
-    /// Raycast extensions: the command running in the panel (raycast_live.zig).
-    ext_ui: @import("raycast_view.zig").Ext = undefined,
-    runner: @import("raycast.zig").Runner = undefined,
-    /// Raycast script commands, run by Nanolight itself (script_run.zig).
-    scripts: @import("script_run.zig").Runner = undefined,
     env: ?*const std.process.Environ.Map = null,
-    /// The next `hide` is skipped: a command just took the panel.
-    keep_open: bool = false,
 
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
@@ -73,8 +65,6 @@ pub const Live = struct {
         const l: *Live = @ptrCast(@alignCast(ctx));
         if (apps.isUrl(target)) {
             _ = nanoui.shell.openUrl(target);
-        } else if (rc.isCommand(target)) {
-            rc.start(l, target);
         } else if (single.isSelf(target)) {
             // Nanoliter is already open: the panel comes back, empty,
             // rather than macOS starting a second copy.
@@ -141,7 +131,6 @@ pub const Live = struct {
         if (w.isFocused()) return;
         if (l.recorder.active()) record(l, false);
         l.through.stop();
-        l.s.note = "";
         // The Mac's popover hides itself; elsewhere the panel goes as
         // another window takes the keys.
         if (!mac and w.isVisible()) w.hide();
@@ -149,10 +138,6 @@ pub const Live = struct {
 
     fn hide(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
-        if (l.keep_open) {
-            l.keep_open = false;
-            return;
-        }
         if (l.window) |w| w.hide();
     }
 
@@ -164,6 +149,21 @@ pub const Live = struct {
         if (l.window) |w| panel.resize(w, h);
     }
 
+    /// As the panel opens: pick up apps installed or removed since launch
+    /// without discarding cached icons when nothing changed.
+    fn refreshApps(l: *Live) void {
+        const env = l.env orelse return;
+        var fresh: Index = .init(l.app.gpa);
+        apps.scanSystem(&fresh, l.app.io, env);
+        fresh.sort();
+        fresh.load(l.kv);
+        if (l.s.index.same(&fresh)) return fresh.deinit();
+        l.s.index.deinit();
+        l.s.index.* = fresh;
+        l.s.built = 1;
+        l.s.rebuild();
+    }
+
     fn toggle(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         const w = l.window orelse return;
@@ -173,7 +173,7 @@ pub const Live = struct {
         // Freed a key in System Settings, quit a launcher: look again.
         if (l.o.active) l.o.refresh();
         panel.place(w);
-        rc.refresh(l);
+        l.refreshApps();
         l.s.reveal();
         w.show();
         panel.shown(w);
@@ -353,6 +353,7 @@ pub fn main(init: std.process.Init) !void {
     var index: Index = .init(init.gpa);
     defer index.deinit();
     apps.scanSystem(&index, init.io, init.environ_map);
+    index.sort();
     const kv = nanoui.kv.standard();
     index.load(kv);
     var o: Onboard = .{};
@@ -383,11 +384,6 @@ pub fn main(init: std.process.Init) !void {
     panel.adjust(&options, app.flags.hidden, s.height());
     live.window = try app.newWindow(options);
     if (app.flags.hidden) return app.run();
-    // Raycast extensions' commands among the apps (never in headless runs:
-    // they're this machine's).
-    rc.init(&live, init.environ_map);
-    defer rc.deinit(&live);
-    rc.rescan(&live);
     // The newest launch is the one that stays; it hears `--toggle` (single.zig).
     if (single.claim(.{ .ctx = &live, .func = Live.command }) > 0) std.log.info("nanoliter: asked an older copy to quit", .{});
     panel.setup(app, live.window.?, &s, if (o.active) o.height() else s.height());
