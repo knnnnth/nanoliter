@@ -1,28 +1,24 @@
-//! Settings, in the panel itself: the shortcut, Google's suggestions and
-//! where searches open, opening at login, the menu bar icon, syncing
-//! across Macs, updates. The same glass, the
-//! same rows. Esc goes back to search; ↑/↓ move, Return and Space do the
-//! row. The shortcut is one of four, or any key recorded with ⌘, ⌥ or ⌃
-//! (the last chip). Without a host (tests, the film) it still draws, and changes
+//! Settings, in the panel itself: the shortcut, theme, search preferences,
+//! opening at login, and the menu bar icon. The same glass, the same rows.
+//! Esc goes back to search; ↑/↓ move, Return and Space do the row. The
+//! shortcut is one of four, or any key recorded with ⌘, ⌥ or ⌃ (the last
+//! chip). Without a host (tests, the film) it still draws, and changes
 //! nothing the app keeps.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const panel = @import("view.zig");
 const shortcut = @import("shortcut.zig");
-const account = @import("account.zig");
-const browse = @import("browse.zig");
 const SettingsHost = @import("settings_host.zig").SettingsHost;
 const Choice = shortcut.Choice;
 const Palette = panel.Palette;
 const mac = @import("builtin").os.tag == .macos;
 
-const RowKind = enum { choice, suggest, files, browser, browse, claude, login, menu_bar, sync, terms, updates, welcome, quit, theme };
+const RowKind = enum { choice, suggest, files, browser, claude, login, menu_bar, welcome, quit, theme };
 const Theme = @import("palette.zig").Theme;
 
-/// As tall as its sections, never past the window. Tighter Mac spacing
-/// fits file search, where searches open, browse integration, Claude's row and the menu bar icon.
-pub const height: f32 = if (mac) 672 else 620;
+/// As tall as its sections, never past the window.
+pub const height: f32 = if (mac) 520 else 440;
 
 pub const Settings = struct {
     open: bool = false,
@@ -40,18 +36,9 @@ pub const Settings = struct {
     files: bool = false,
     /// Return sends searches to the browser (`Nanolight.searches_out`).
     browser: bool = false,
-    browse_on: bool = true,
-    browse_installed: bool = false,
-    browse_busy: bool = false,
-    browse_status_buf: [160]u8 = undefined,
-    browse_status: []const u8 = "Install browse",
     claude: bool = false,
     login: bool = false,
     menu_bar: bool = true,
-    account: account.State = .signed_out,
-    email: []const u8 = "",
-    version: []const u8 = "0.1.0",
-    ready: ?[]const u8 = null,
 
     pub fn show(s: *Settings) void {
         s.open = true;
@@ -73,36 +60,17 @@ pub const Settings = struct {
         s.suggest = n.suggest_on;
         s.files = n.files_on;
         s.browser = n.searches_out;
-        s.browse_on = n.browse_on;
-        s.browse_installed = n.browse_installed;
-        s.browse_busy = false;
-        s.browse_status = "Install browse";
-        if (n.browse_installer) |st| {
-            s.browse_busy = st.busy();
-            const txt = st.statusText(&s.browse_status_buf);
-            if (st.currentPhase() != .idle) s.browse_status = txt;
-        }
         s.claude = n.claude_on;
         const h = s.hooks(n) orelse return;
-        if (h.browse_installed) |f| s.browse_installed = f(h.ctx);
-        if (h.browse_busy) |f| s.browse_busy = f(h.ctx);
-        if (h.browse_status) |f| {
-            const st = f(h.ctx, &s.browse_status_buf);
-            if (st.len > 0 and (s.browse_busy or n.browse_installer != null)) s.browse_status = st;
-        }
         s.menu_bar = h.menu_bar(h.ctx, null);
         s.choice = h.choice(h.ctx);
         if (s.choice.preset() == null) s.custom = s.choice;
         s.login = h.login(h.ctx, null);
-        s.account = h.account(h.ctx);
-        s.email = h.email(h.ctx);
-        s.version = h.version(h.ctx);
-        s.ready = h.ready(h.ctx);
     }
 
     pub fn view(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette) void {
         s.pull(n);
-        const rows = rowList(s.account);
+        const rows = rowList();
         if (s.sel >= rows.len) s.sel = rows.len - 1;
         s.keys(c, n, rows);
         ui.key(c, "settings");
@@ -157,25 +125,10 @@ pub const Settings = struct {
         s.switchRow(c, n, p, rows, .suggest, "Google Suggestions");
         if (mac) s.switchRow(c, n, p, rows, .files, "File Search");
         if (mac) s.switchRow(c, n, p, rows, .browser, "Open Searches in Browser");
-        if (mac) {
-            if (s.browse_installed) {
-                s.switchRow(c, n, p, rows, .browse, "Use browse");
-            } else {
-                const btext = if (s.browse_busy or (n.browse_installer != null and n.browse_installer.?.currentPhase() == .failed))
-                    s.browse_status
-                else
-                    "Install browse";
-                s.button(c, n, p, rows, .browse, btext);
-            }
-        }
         s.switchRow(c, n, p, rows, .claude, "Ask Claude");
         label(c, p, "This " ++ @import("results.zig").machine);
         s.switchRow(c, n, p, rows, .login, "Open at Login");
         if (mac) s.switchRow(c, n, p, rows, .menu_bar, "Show in Menu Bar");
-        label(c, p, if (@import("builtin").os.tag == .macos) "Sync Across Macs" else "Sync Across Computers");
-        s.sync(c, n, p, rows);
-        label(c, p, "Updates");
-        s.updates(c, n, p, rows);
         s.button(c, n, p, rows, .welcome, "Show Welcome Again");
         s.button(c, n, p, rows, .quit, "Quit Nanoliter");
     }
@@ -250,7 +203,6 @@ pub const Settings = struct {
             .suggest => s.suggest,
             .files => s.files,
             .browser => s.browser,
-            .browse => s.browse_on,
             .claude => s.claude,
             .login => s.login,
             .menu_bar => s.menu_bar,
@@ -290,13 +242,6 @@ pub const Settings = struct {
                 s.browser = n.searches_out;
                 if (h) |host| host.searches_out(host.ctx, s.browser);
             },
-            .browse => {
-                n.browse_on = !n.browse_on;
-                s.browse_on = n.browse_on;
-                n.built = 1;
-                if (n.kv) |kv| kv.set(browse.enabled_key, if (n.browse_on) "1" else "0") catch {};
-                if (h) |host| if (host.use_browse) |f| f(host.ctx, s.browse_on);
-            },
             .claude => {
                 n.claude_on = !n.claude_on;
                 s.claude = n.claude_on;
@@ -313,41 +258,6 @@ pub const Settings = struct {
             },
             else => {},
         }
-    }
-
-    fn sync(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette, rows: []const RowKind) void {
-        switch (s.account) {
-            .signed_out, .starting => {
-                s.button(c, n, p, rows, .sync, if (s.account == .starting) "Signing In…" else "Sign In with Codegraff");
-                s.termsLine(c, n, p, rows);
-            },
-            .waiting => {
-                ui.text(c, "Approve in your browser…", .{ .size = 13.5, .weight = .medium, .color = p.text });
-                s.button(c, n, p, rows, .sync, "Cancel");
-            },
-            .signed_in => {
-                const who = if (s.email.len > 0) s.email else "your Codegraff account";
-                ui.textf(c, .{ .size = 13.5, .weight = .medium, .color = p.text }, "Synced as {s}", .{who});
-                s.button(c, n, p, rows, .sync, "Sign Out");
-            },
-        }
-    }
-
-    fn termsLine(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette, rows: []const RowKind) void {
-        const on = isSel(rows, s.sel, .terms);
-        ui.key(c, "terms");
-        const line = ui.div(c).row().wFull().h(if (mac) 24 else 28).px(4).gap(4).itemsCenter().rounded(8).control().bg(if (on) p.sel else p.fill.alpha(0));
-        defer line.end();
-        if (line.clicked()) s.activate(n, .terms);
-        ui.text(c, "Uses your Codegraff account; Codegraff's", .{ .size = 11.5, .color = p.sub.alpha(0.75) });
-        ui.text(c, "Terms & Privacy", .{ .size = 11.5, .weight = .medium, .color = p.text.alpha(0.9) });
-        ui.text(c, "apply", .{ .size = 11.5, .color = p.sub.alpha(0.75) });
-    }
-
-    fn updates(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette, rows: []const RowKind) void {
-        ui.textf(c, .{ .size = 12.5, .color = p.sub }, "Nanoliter {s}", .{s.version});
-        const text = if (s.ready) |v| c.print("Restart to Update to {s}", .{v}) else "Check for Updates";
-        s.button(c, n, p, rows, .updates, text);
     }
 
     fn button(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette, rows: []const RowKind, kind: RowKind, text: []const u8) void {
@@ -411,7 +321,7 @@ pub const Settings = struct {
     /// Return on the selected row. The field would have taken it.
     pub fn activateSelected(s: *Settings, n: *panel.Nanolight) void {
         s.pull(n);
-        const rows = rowList(s.account);
+        const rows = rowList();
         if (s.sel >= rows.len) return;
         s.activate(n, rows[s.sel]);
     }
@@ -428,18 +338,8 @@ pub const Settings = struct {
         const h = s.hooks(n);
         switch (kind) {
             // ←/→ step through the four; Return records one's own.
-            .choice => if (mac) s.record(n, !s.recording) else s.nudge(n, rowList(s.account), 1),
+            .choice => if (mac) s.record(n, !s.recording) else s.nudge(n, rowList(), 1),
             .suggest, .files, .browser, .claude, .login, .menu_bar => s.flip(n, kind),
-            .browse => if (s.browse_installed) s.flip(n, .browse) else if (h) |host| if (host.install_browse) |f| f(host.ctx),
-            .sync => if (h) |host| switch (s.account) {
-                .signed_out => host.sign_in(host.ctx),
-                .waiting, .signed_in => host.sign_out(host.ctx),
-                .starting => {},
-            },
-            .terms => if (h) |host| host.terms(host.ctx),
-            .updates => if (h) |host| {
-                if (s.ready != null) host.restart(host.ctx) else host.check(host.ctx);
-            },
             .welcome => if (h) |host| {
                 s.hide();
                 host.welcome(host.ctx);
@@ -460,11 +360,11 @@ pub fn loadClaude(kv: nanoui.kv.Store, gpa: std.mem.Allocator) bool {
     return std.mem.eql(u8, v, "1");
 }
 
-fn rowList(state: account.State) []const RowKind {
-    return switch (state) {
-        .signed_out, .starting => if (mac) &.{ .choice, .suggest, .files, .browser, .browse, .claude, .login, .menu_bar, .sync, .terms, .updates, .welcome, .quit, .theme } else &.{ .choice, .suggest, .claude, .login, .sync, .terms, .updates, .welcome, .quit, .theme },
-        .waiting, .signed_in => if (mac) &.{ .choice, .suggest, .files, .browser, .browse, .claude, .login, .menu_bar, .sync, .updates, .welcome, .quit, .theme } else &.{ .choice, .suggest, .claude, .login, .sync, .updates, .welcome, .quit, .theme },
-    };
+fn rowList() []const RowKind {
+    return if (mac)
+        &.{ .choice, .suggest, .files, .browser, .claude, .login, .menu_bar, .welcome, .quit, .theme }
+    else
+        &.{ .choice, .suggest, .claude, .login, .welcome, .quit, .theme };
 }
 
 fn isSel(rows: []const RowKind, sel: usize, kind: RowKind) bool {

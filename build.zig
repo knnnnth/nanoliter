@@ -36,8 +36,6 @@ pub fn build(b: *std.Build) void {
             exe.root_module.linkFramework("Carbon", .{});
             // Opening at login, from its welcome (SMAppService).
             exe.root_module.linkFramework("ServiceManagement", .{});
-            // The Codegraff key, kept in the Keychain (src/keychain_mac.zig).
-            exe.root_module.linkFramework("Security", .{});
         },
         .windows => {
             // A window app: no console. The hot key, the Start menu's icons,

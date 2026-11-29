@@ -13,7 +13,6 @@ test {
     _ = @import("results.zig");
     _ = @import("suggest.zig");
     _ = @import("promo_camera.zig");
-    _ = @import("settings.zig");
     _ = @import("palette.zig");
     _ = @import("apps.zig");
     _ = @import("shortcut.zig");
@@ -26,7 +25,6 @@ test {
     _ = @import("tests_ext.zig");
     _ = @import("tests_prefs.zig");
     _ = @import("tests_files.zig");
-    _ = @import("tests_browse.zig");
     _ = @import("row_window.zig");
     _ = @import("answers.zig");
     _ = @import("tests_panel.zig");
@@ -96,12 +94,7 @@ test "the panel finds, moves, answers and hands off" {
     // No query: suggestions.
     try std.testing.expect(t.hasText("Suggestions"));
     try std.testing.expect(t.hasText("Safari"));
-    // After an automatic update, the footer says so in place of the name.
     try std.testing.expect(t.hasText("Nanoliter · 5 apps"));
-    s.note = "Updated to 0.1.3";
-    t.settle(1);
-    try std.testing.expect(t.hasText("Updated to 0.1.3 · 5 apps"));
-    s.note = "";
 
     // The top app's name completes what is typed; → takes it.
     press(&t, &.{.{ .insert = "saf" }});
@@ -384,15 +377,6 @@ pub const Prefs = struct {
             .searches_out = searchesOut,
             .theme = themeSet,
             .menu_bar = menuBar,
-            .account = acct,
-            .email = email,
-            .sign_in = noop,
-            .sign_out = noop,
-            .terms = noop,
-            .version = ver,
-            .ready = ready,
-            .check = noop,
-            .restart = noop,
             .welcome = noop,
             .quit = noop,
         };
@@ -436,18 +420,6 @@ pub const Prefs = struct {
         if (set) |on| p.menu_bar_on = on;
         return p.menu_bar_on;
     }
-    fn acct(_: *anyopaque) @import("account.zig").State {
-        return .signed_out;
-    }
-    fn email(_: *anyopaque) []const u8 {
-        return "";
-    }
-    fn ver(_: *anyopaque) []const u8 {
-        return "0.1.0";
-    }
-    fn ready(_: *anyopaque) ?[]const u8 {
-        return null;
-    }
     fn noop(_: *anyopaque) void {}
 };
 
@@ -482,9 +454,11 @@ test "settings opens from ⌘,, from typing, and from the gear" {
     try std.testing.expect(s.settings_ui.open);
     try std.testing.expect(t.hasText("Google Suggestions"));
     try std.testing.expect(t.hasText("Open at Login"));
-    try std.testing.expect(t.hasText("Sign In with Codegraff"));
-    try std.testing.expect(t.hasText("Terms & Privacy"));
-    try std.testing.expect(t.hasText("Check for Updates"));
+    try std.testing.expect(!t.hasText("Sign In with Codegraff"));
+    try std.testing.expect(!t.hasText("Terms & Privacy"));
+    try std.testing.expect(!t.hasText("Check for Updates"));
+    try std.testing.expect(!t.hasText("Install browse"));
+    try std.testing.expect(!t.hasText("Use browse"));
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
     t.settle(1);
     try std.testing.expect(!s.settings_ui.open);
