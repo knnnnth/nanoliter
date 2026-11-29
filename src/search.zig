@@ -71,10 +71,19 @@ pub fn score(query_in: []const u8, name: []const u8) ?Match {
     const query = std.mem.trim(u8, query_in, " ");
     if (query.len == 0 or name.len == 0) return null;
     if (text.hasNonAscii(query) or text.hasNonAscii(name)) return scoreUnicode(query, name);
-    return scoreAscii(query, name);
+    return scoreAscii(query, name, true);
 }
 
-fn scoreAscii(query: []const u8, name: []const u8) ?Match {
+/// Like `score`, without fuzzy typo guesses (matches literal/subsequence
+/// semantics used by Spotlight filename queries).
+pub fn scoreStrict(query_in: []const u8, name: []const u8) ?Match {
+    const query = std.mem.trim(u8, query_in, " ");
+    if (query.len == 0 or name.len == 0) return null;
+    if (text.hasNonAscii(query) or text.hasNonAscii(name)) return scoreUnicode(query, name);
+    return scoreAscii(query, name, false);
+}
+
+fn scoreAscii(query: []const u8, name: []const u8, allow_typo: bool) ?Match {
     const slack: i32 = @intCast(@min(name.len -| query.len, 60));
     if (query.len == name.len and startsWithFold(name, query)) return .run(1000, 0, name.len);
     if (startsWithFold(name, query)) return .run(900 - slack, 0, query.len);
@@ -85,7 +94,7 @@ fn scoreAscii(query: []const u8, name: []const u8) ?Match {
     }
     if (initials(query, name)) |m| return m;
     if (indexOfFold(name, query, 0)) |i| return .run(600 - slack - @as(i32, @intCast(@min(i, 60))), i, query.len);
-    return subsequence(query, name) orelse typo(query, name);
+    return subsequence(query, name) orelse if (allow_typo) typo(query, name) else null;
 }
 
 fn cpWordStart(name: []const u8, byte_i: usize) bool {
@@ -362,7 +371,7 @@ fn rankListed(
         var m = score(query, name);
         const py = if (apps_list) |list| list[i].pinyin else if (i < pinyin.len) pinyin[i] else "";
         if (py.len > 0) {
-            if (scoreAscii(query, py)) |mp| {
+            if (scoreAscii(query, py, true)) |mp| {
                 var via = mp;
                 via.score -= 70;
                 via.n = 0;

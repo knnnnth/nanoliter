@@ -58,7 +58,43 @@ pub const Live = struct {
     fn host(l: *Live) view.Host {
         const bind = @import("settings_bind.zig");
         bind.box.ctx = l;
-        return .{ .ctx = l, .open = open, .hide = hide, .resize = resize, .rates = askRates, .files = if (mac) @import("files_live.zig").askFiles else null, .settings = &bind.box };
+        return .{
+            .ctx = l,
+            .open = open,
+            .hide = hide,
+            .resize = resize,
+            .rates = askRates,
+            .files = if (mac) @import("files_live.zig").askFiles else null,
+            .settings = &bind.box,
+            .now_ms = nowMs,
+            .schedule = schedule,
+        };
+    }
+
+    fn nowMs(ctx: *anyopaque) i64 {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        return std.Io.Clock.awake.now(l.app.io).toMilliseconds();
+    }
+
+    fn schedule(ctx: *anyopaque, delay_ms: u32) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (delay_ms == 0) {
+            nanoui.App.after(0, l, struct {
+                fn f(c: ?*anyopaque) callconv(.c) void {
+                    const live: *Live = @ptrCast(@alignCast(c.?));
+                    if (live.window) |w| w.redraw();
+                }
+            }.f);
+            return;
+        }
+        nanoui.App.after(delay_ms, l, struct {
+            fn f(c: ?*anyopaque) callconv(.c) void {
+                const live: *Live = @ptrCast(@alignCast(c.?));
+                if (live.s.tickFileSearch(nowMs(live))) {
+                    if (live.window) |w| w.redraw();
+                }
+            }
+        }.f);
     }
 
     fn open(ctx: *anyopaque, target: []const u8) void {
@@ -129,6 +165,7 @@ pub const Live = struct {
     fn keyChanged(ctx: *anyopaque, w: *nanoui.Window) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         if (w.isFocused()) return;
+        l.s.dismiss();
         if (l.recorder.active()) record(l, false);
         l.through.stop();
         // The Mac's popover hides itself; elsewhere the panel goes as
@@ -138,6 +175,7 @@ pub const Live = struct {
 
     fn hide(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
+        l.s.dismiss();
         if (l.window) |w| w.hide();
     }
 
@@ -169,7 +207,10 @@ pub const Live = struct {
         const w = l.window orelse return;
         const showing = w.isVisible() and panel.focused(w);
         l.o.pressed(showing);
-        if (showing) return w.hide();
+        if (showing) {
+            l.s.dismiss();
+            return w.hide();
+        }
         // Freed a key in System Settings, quit a launcher: look again.
         if (l.o.active) l.o.refresh();
         panel.place(w);
@@ -357,9 +398,10 @@ pub fn main(init: std.process.Init) !void {
     const kv = nanoui.kv.standard();
     index.load(kv);
     var o: Onboard = .{};
-    var s: Nanolight = .{ .index = &index, .kv = kv, .onboard = &o };
+    var s: Nanolight = .{ .index = &index, .kv = kv, .onboard = &o, .file_search = .init(init.gpa, null) };
     defer s.query.deinit();
     defer s.found.deinit();
+    defer s.file_search.deinit();
     var live: Live = .{
         .app = app,
         .s = &s,
@@ -369,7 +411,6 @@ pub fn main(init: std.process.Init) !void {
         .env = init.environ_map,
     };
     s.host = live.host();
-    @import("files_live.zig").load(&live);
     @import("settings_bind.zig").load(&s, kv, init.gpa);
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.

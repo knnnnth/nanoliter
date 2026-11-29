@@ -1,13 +1,13 @@
-//! Optional Mac file search. Spotlight owns the index; only paths and names
-//! are read here. Explicit paths use a parent directory listing instead.
+//! Mac Path completion and File search helpers. Spotlight owns the index;
+//! only paths and names are read here. Path completion uses a parent directory
+//! listing directly and stays independent of Spotlight.
 const std = @import("std");
 const search = @import("search.zig");
 const mac = @import("builtin").os.tag == .macos;
 
-pub const enabled_key = "nanoliter.files";
 pub const locations_key = "nanoliter.files.locations";
 pub const exclusions_key = "nanoliter.files.exclusions";
-pub const max_rows = 5;
+pub const max_rows = 8;
 pub const max_path = 4096;
 
 pub const Entry = struct {
@@ -101,6 +101,30 @@ pub const List = struct {
         }.before);
     }
 
+    /// In-place filename filter for File search: drops rows whose basename no
+    /// longer matches `query`, treating paths typed in File search as names.
+    pub fn filterNames(l: *List, query: []const u8) void {
+        const old_n = l.n;
+        var n: usize = 0;
+        l.exact = false;
+        for (0..old_n) |i| {
+            const e = &l.entries[i];
+            var keep = false;
+            defer if (!keep) l.allocator.free(e.png);
+            const m = search.scoreStrict(query, e.name()) orelse continue;
+            keep = true;
+            l.entries[n] = e.*;
+            l.entries[n].match = m;
+            n += 1;
+        }
+        l.n = n;
+        std.sort.insertion(Entry, l.entries[0..n], {}, struct {
+            fn before(_: void, a: Entry, b: Entry) bool {
+                return a.match.score > b.match.score;
+            }
+        }.before);
+    }
+
     /// Finder icons are prepared off the UI thread along with the answer.
     pub fn icons(l: *List) void {
         if (!mac) return;
@@ -116,10 +140,19 @@ pub fn isPath(q: []const u8) bool {
     return q.len > 0 and (q[0] == '/' or q[0] == '~');
 }
 
-pub fn eligible(q: []const u8) bool {
-    if (!mac or q.len < 2 or q.len > 256 or isPath(q)) return false;
+/// Whether `q` is searchable inside File search (2–256 printable chars; paths
+/// typed inside File search are searched as filenames like any other text).
+pub fn filenameEligible(q: []const u8) bool {
+    if (q.len < 2 or q.len > 256) return false;
     for (q) |c| if (c < 0x20 or c == 0x7f) return false;
     return true;
+}
+
+/// Whether Root search offers the Search Files row for `q` (2–256 printable
+/// chars on macOS, never for a path).
+pub fn eligible(q: []const u8) bool {
+    if (!mac or isPath(q)) return false;
+    return filenameEligible(q);
 }
 
 pub fn home() []const u8 {

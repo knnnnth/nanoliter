@@ -14,11 +14,11 @@ const Choice = shortcut.Choice;
 const Palette = panel.Palette;
 const mac = @import("builtin").os.tag == .macos;
 
-const RowKind = enum { choice, files, login, menu_bar, welcome, quit, theme };
+const RowKind = enum { choice, login, menu_bar, welcome, quit, theme };
 const Theme = @import("palette.zig").Theme;
 
 /// As tall as its sections, never past the window.
-pub const height: f32 = if (mac) 420 else 360;
+pub const height: f32 = if (mac) 380 else 360;
 
 pub const Settings = struct {
     open: bool = false,
@@ -32,7 +32,6 @@ pub const Settings = struct {
     /// last wasn't fit (no ⌘, ⌥ or ⌃).
     recording: bool = false,
     refused: bool = false,
-    files: bool = false,
     login: bool = false,
     menu_bar: bool = true,
 
@@ -53,7 +52,6 @@ pub const Settings = struct {
     }
 
     fn pull(s: *Settings, n: *panel.Nanolight) void {
-        s.files = n.files_on;
         const h = s.hooks(n) orelse return;
         s.menu_bar = h.menu_bar(h.ctx, null);
         s.choice = h.choice(h.ctx);
@@ -110,14 +108,10 @@ pub const Settings = struct {
     }
 
     fn body(s: *Settings, c: *ui.Context, n: *panel.Nanolight, p: Palette, rows: []const RowKind) void {
-        const col = ui.div(c).column().wFull().px(20).pt(2).pb(6).gap(if (mac) 4 else 10).grow();
+        const col = ui.div(c).column().wFull().px(20).pt(2).pb(6).gap(if (mac) 6 else 10).grow();
         defer col.end();
         label(c, p, "Open Nanoliter with");
         s.choices(c, n, p);
-        if (mac) {
-            label(c, p, "Search");
-            s.switchRow(c, n, p, rows, .files, "File Search");
-        }
         label(c, p, "This " ++ @import("results.zig").machine);
         s.switchRow(c, n, p, rows, .login, "Open at Login");
         if (mac) s.switchRow(c, n, p, rows, .menu_bar, "Show in Menu Bar");
@@ -192,7 +186,6 @@ pub const Settings = struct {
         ui.text(c, title, .{ .size = 13.5, .weight = .medium, .color = p.text });
         ui.spacer(c);
         mark(c, p, switch (kind) {
-            .files => s.files,
             .login => s.login,
             .menu_bar => s.menu_bar,
             else => false,
@@ -214,12 +207,6 @@ pub const Settings = struct {
     fn flip(s: *Settings, n: *panel.Nanolight, kind: RowKind) void {
         const h = s.hooks(n);
         switch (kind) {
-            .files => {
-                n.files_on = !n.files_on;
-                s.files = n.files_on;
-                n.built = 1;
-                if (n.kv) |kv| kv.set(@import("files.zig").enabled_key, if (n.files_on) "1" else "0") catch {};
-            },
             .login => {
                 const next = !s.login;
                 s.login = if (h) |host| host.login(host.ctx, next) else next;
@@ -311,7 +298,7 @@ pub const Settings = struct {
         switch (kind) {
             // ←/→ step through the four; Return records one's own.
             .choice => if (mac) s.record(n, !s.recording) else s.nudge(n, rowList(), 1),
-            .files, .login, .menu_bar => s.flip(n, kind),
+            .login, .menu_bar => s.flip(n, kind),
             .welcome => if (h) |host| {
                 s.hide();
                 host.welcome(host.ctx);
@@ -324,7 +311,7 @@ pub const Settings = struct {
 
 fn rowList() []const RowKind {
     return if (mac)
-        &.{ .choice, .files, .login, .menu_bar, .welcome, .quit, .theme }
+        &.{ .choice, .login, .menu_bar, .welcome, .quit, .theme }
     else
         &.{ .choice, .login, .welcome, .quit, .theme };
 }

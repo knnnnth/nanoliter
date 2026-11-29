@@ -1,4 +1,5 @@
-//! File lookups run off the main thread; answers move their icons to the view.
+//! Path completion lookups run off the main thread; answers move their icons
+//! to the view. Root search never starts a filename search.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const files = @import("files.zig");
@@ -6,9 +7,9 @@ const Live = @import("main.zig").Live;
 const mac = @import("builtin").os.tag == .macos;
 const pause_ms = 90;
 
-/// File lookups pause briefly while typing and keep at most one worker.
+/// Path completion lookups pause briefly while typing and keep at most one worker.
 pub fn askFiles(ctx: *anyopaque, q: []const u8) void {
-    if (!mac or q.len >= files.max_path) return;
+    if (!mac or q.len >= files.max_path or !files.isPath(q)) return;
     const l: *Live = @ptrCast(@alignCast(ctx));
     @memcpy(l.files.query[0..q.len], q);
     l.files.len = q.len;
@@ -24,14 +25,13 @@ pub fn askFiles(ctx: *anyopaque, q: []const u8) void {
 }
 
 fn sendFiles(l: *Live) void {
-    if (!mac or l.files.busy or l.files.waiting > 0 or l.files.sent == l.files.epoch or !l.s.files_on) return;
+    if (!mac or l.files.busy or l.files.waiting > 0 or l.files.sent == l.files.epoch) return;
     const q = l.files.query[0..l.files.len];
+    if (!files.isPath(q)) return;
     if (!std.mem.eql(u8, q, std.mem.trim(u8, l.s.query.text(), " \t\r\n"))) return;
     const a = l.app.gpa.create(FileAsk) catch return;
     a.* = .{ .live = l, .len = q.len, .epoch = l.files.epoch, .found = .{ .allocator = l.app.gpa } };
     @memcpy(a.text[0..q.len], q);
-    a.locations = l.kv.get(l.app.gpa, files.locations_key) catch null;
-    a.exclusions = l.kv.get(l.app.gpa, files.exclusions_key) catch null;
     l.files.busy = true;
     l.files.sent = l.files.epoch;
     const thread = std.Thread.spawn(.{}, FileAsk.run, .{a}) catch {
@@ -42,14 +42,12 @@ fn sendFiles(l: *Live) void {
     thread.detach();
 }
 
-/// One file query, with all filesystem, process and icon work off the UI thread.
+/// One Path completion lookup, with filesystem and icon work off the UI thread.
 const FileAsk = struct {
     live: *Live,
     text: [files.max_path]u8 = undefined,
     len: usize,
     epoch: u64,
-    locations: ?[]u8 = null,
-    exclusions: ?[]u8 = null,
     found: files.List = .{},
     ok: bool = false,
 
@@ -58,7 +56,7 @@ const FileAsk = struct {
         if (files.isPath(q)) {
             files.complete(a.live.app.io, q, &a.found);
             a.ok = true;
-        } else a.ok = files.find(a.live.app.io, q, a.locations orelse "", a.exclusions orelse "", &a.found);
+        }
         if (a.ok) a.found.icons();
         nanoui.App.after(0, a, done);
     }
@@ -77,8 +75,6 @@ const FileAsk = struct {
 
     fn destroy(a: *FileAsk) void {
         const gpa = a.live.app.gpa;
-        if (a.locations) |v| gpa.free(v);
-        if (a.exclusions) |v| gpa.free(v);
         a.found.deinit();
         gpa.destroy(a);
     }
@@ -92,11 +88,3 @@ pub const State = struct {
     sent: u64 = 0,
     busy: bool = false,
 };
-
-pub fn load(l: *Live) void {
-    // File search is local to this Mac and off unless explicitly enabled.
-    if (mac) if (l.kv.get(l.app.gpa, files.enabled_key) catch null) |v| {
-        defer l.app.gpa.free(v);
-        l.s.files_on = std.mem.eql(u8, v, "1");
-    };
-}

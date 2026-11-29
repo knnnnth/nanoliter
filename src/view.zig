@@ -8,7 +8,9 @@ const ui = nanoui.ui;
 const motion = ui.motion;
 const Index = @import("apps.zig").Index;
 const results = @import("results.zig");
+const search = @import("search.zig");
 const files = @import("files.zig");
+const file_search = @import("file_search.zig");
 const files_view = @import("files_view.zig");
 const row_window = @import("row_window.zig");
 const text = @import("text.zig");
@@ -26,9 +28,14 @@ pub const Host = struct {
     resize: ?*const fn (ctx: *anyopaque, h: f32) void = null,
     /// Request a currency conversion, returned through `Nanolight.ratesAnswered`.
     rates: ?*const fn (ctx: *anyopaque, amount: f64, from: []const u8, to: []const u8) void = null,
+    /// Request a Path completion lookup, returned through `Nanolight.filesAnswered`.
     files: ?*const fn (ctx: *anyopaque, query: []const u8) void = null,
     /// Settings callbacks; without them, changes are not persisted.
     settings: ?*const SettingsHost = null,
+    /// Monotonic millisecond clock for File search timers (defaults to UI time in tests).
+    now_ms: ?*const fn (ctx: *anyopaque) i64 = null,
+    /// Request a File search tick/redraw after `delay_ms` milliseconds.
+    schedule: ?*const fn (ctx: *anyopaque, delay_ms: u32) void = null,
 };
 
 pub const width: f32 = 680;
@@ -41,11 +48,11 @@ pub fn appIcon(c: *ui.Context, size: f32) void {
     _ = ui.image(c, .{ .key = "nanoliter-icon", .bytes = icon_png, .max_width = size, .max_height = size, .radius = 0, .scale = 2 });
 }
 pub const header_h = 58;
-const row_h = 40;
+pub const row_h = 40;
 const calc_h = 92;
-const section_h = 28;
+pub const section_h = 28;
 pub const footer_h = 38;
-const list_pad = 6;
+pub const list_pad = 6;
 /// The room a window leaves round the panel for its shadow (`Nanolight.margin`).
 pub const shadow_margin: f32 = 40;
 /// The panel with its rows: one height, whatever they are: eight rows and
@@ -53,7 +60,7 @@ pub const shadow_margin: f32 = 40;
 /// typed and a completion, with no gap under them. A longer list shows the
 /// whole rows that fit (row_window.zig).
 pub const rows_height: f32 = header_h + footer_h + 2 + list_h;
-const list_h: f32 = list_pad * 2 + 8 * row_h + 2 * section_h;
+pub const list_h: f32 = list_pad * 2 + 8 * row_h + 2 * section_h;
 /// The tallest the panel gets: Settings. The window is this tall.
 pub const max_height: f32 = header_h + footer_h + 2 + list_pad * 2 + results.max_rows * row_h + 3 * section_h;
 
@@ -96,9 +103,14 @@ pub const Nanolight = struct {
     revealed: u64 = 0,
     /// The first-run welcome, drawn while it is active.
     onboard: ?*@import("onboard.zig").Onboard = null,
-    /// Local file search is opt-in on this Mac.
-    files_on: bool = false,
+    /// Path completion rows shown in Root search (`/` and `~`).
     found: files.List = .{},
+    /// Explicit File search state machine, entered only from Search Files.
+    file_search: file_search.State = .{},
+    /// Hash of the query text last observed inside File search.
+    fs_built: u64 = 1,
+    /// Last monotonic clock reading in milliseconds.
+    now_ms: i64 = 0,
     /// Currency: last answer, cache, and whether a fetch is out / failed.
     fx: ?@import("currency.zig").Answer = null,
     fx_cache: @import("currency.zig").Cache = .{},
@@ -107,15 +119,77 @@ pub const Nanolight = struct {
     /// Settings, drawn in the panel in place of the rows.
     settings_ui: settings_view.Settings = .{},
 
-    /// Called as it is shown: the query selected, the keys its own.
-    pub fn reveal(s: *Nanolight) void {
+    /// Called when the panel hides or loses focus: File search never survives a dismiss.
+    pub fn dismiss(s: *Nanolight) void {
+        s.file_search.dismiss();
         s.settings_ui.hide();
+    }
+
+    /// Called as it is shown: always lands in Root search with the last query kept and selected.
+    pub fn reveal(s: *Nanolight) void {
+        s.dismiss();
         s.shown +%= 1;
         // Suggestions follow what was opened since.
         s.built = 1;
         s.revealed = std.hash.Wyhash.hash(0, s.query.text());
         s.query.want_selection = .{ 0, s.query.text().len };
         s.query.focus();
+    }
+
+    pub fn currentTimeMs(s: *const Nanolight, c: ?*const ui.Context) i64 {
+        if (s.host) |h| if (h.now_ms) |f| return f(h.ctx);
+        if (c) |ctx| return @intFromFloat(@round(ctx.time * 1000.0));
+        return s.now_ms;
+    }
+
+    pub fn scheduleFileSearch(s: *Nanolight, immediate_ms: ?u32) void {
+        const h = s.host orelse return;
+        const sched = h.schedule orelse return;
+        if (immediate_ms) |ms| {
+            sched(h.ctx, ms);
+            return;
+        }
+        const due = s.file_search.nextDeadlineMs() orelse return;
+        const rem = due - s.now_ms;
+        const delay: u32 = if (rem <= 0) 1 else @intCast(@min(rem, std.math.maxInt(u32)));
+        sched(h.ctx, delay);
+    }
+
+    pub fn tickFileSearch(s: *Nanolight, now_ms: i64) bool {
+        s.now_ms = now_ms;
+        const changed = s.file_search.tick(now_ms);
+        if (changed) s.scheduleFileSearch(null);
+        return changed;
+    }
+
+    /// Enter File search from Root search's Search Files row, carrying over text.
+    pub fn openFileSearch(s: *Nanolight) void {
+        s.file_search.enter(s.query.text(), s.now_ms);
+        s.fs_built = std.hash.Wyhash.hash(0, s.query.text());
+        const len = s.query.text().len;
+        s.query.want_selection = .{ len, len };
+        s.query.focus();
+        s.scheduleFileSearch(0);
+        s.scheduleFileSearch(null);
+    }
+
+    /// Return from File search to Root search with the typed text intact.
+    pub fn closeFileSearch(s: *Nanolight) void {
+        s.file_search.leave();
+        s.built = 1;
+        s.rebuild();
+        const len = s.query.text().len;
+        s.query.want_selection = .{ len, len };
+        s.query.focus();
+    }
+
+    /// Open the selected row in File search and hide the panel.
+    pub fn openFileSearchRow(s: *Nanolight) void {
+        const p = s.file_search.selectedPath() orelse return;
+        var buf: [files.max_path]u8 = undefined;
+        if (p.len > buf.len) return;
+        @memcpy(buf[0..p.len], p);
+        s.go(buf[0..p.len]);
     }
 
     /// The panel's height for what it shows.
@@ -158,12 +232,25 @@ pub const Nanolight = struct {
             return;
         };
         if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
+        s.now_ms = s.currentTimeMs(c);
+        if (s.file_search.open) {
+            if (s.file_search.tick(s.now_ms)) s.scheduleFileSearch(null);
+            return files_view.fileSearchInPanel(s, c, p);
+        }
+        s.drawRoot(c, p, true);
+    }
 
-        s.keys(c);
+    pub fn drawRoot(s: *Nanolight, c: *ui.Context, p: Palette, handle_keys: bool) void {
+        if (handle_keys) {
+            s.keys(c);
+            if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
+            if (s.file_search.open) return files_view.fileSearchInPanel(s, c, p);
+        }
         const submitted = s.header(c, p);
         s.rebuild();
         if (submitted) s.activate(c);
         const h = s.follow(s.height());
+        if (s.file_search.open) return files_view.fileSearchBody(s, c, p, h - header_h);
         {
             const body = ui.div(c).column().wFull().h(h - header_h).clip();
             defer body.end();
@@ -381,6 +468,10 @@ pub const Nanolight = struct {
                 ui.text(c, "Nanoliter Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
                 ui.text(c, "Shortcut, theme, preferences", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
+            .search_files => {
+                ui.text(c, "Search Files", .{ .size = 13.5, .weight = .medium, .color = p.text });
+                ui.text(c, "Find files by name", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            },
         }
         ui.spacer(c);
         if (i == s.sel) {
@@ -412,13 +503,14 @@ pub const Nanolight = struct {
             .calc => "plus.forwardslash.minus",
             .currency => "plus.forwardslash.minus",
             .settings => "gearshape",
+            .search_files => "doc.text.magnifyingglass",
             else => "app.dashed",
         }, .{ .size = if (big) 16 else 13, .weight = .medium, .color = p.text });
     }
 
     /// The matched letters, full strength and heavier.
-    pub fn highlight(s: *Nanolight, i: usize, r: Row, p: Palette) []const ui.Span {
-        const hits = r.match.matched();
+    pub fn highlightMatch(s: *Nanolight, i: usize, match: search.Match, p: Palette) []const ui.Span {
+        const hits = match.matched();
         var n: usize = 0;
         var k: usize = 0;
         while (k < hits.len and n < s.spans[i].len) {
@@ -429,6 +521,10 @@ pub const Nanolight = struct {
             k = end;
         }
         return s.spans[i][0..n];
+    }
+
+    pub fn highlight(s: *Nanolight, i: usize, r: Row, p: Palette) []const ui.Span {
+        return s.highlightMatch(i, r.match, p);
     }
 
     fn footer(s: *Nanolight, c: *ui.Context, p: Palette) void {
@@ -480,6 +576,7 @@ pub const Nanolight = struct {
             .file => s.go(s.found.entries[r.file].path()),
             .settings => s.openSettings(),
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
+            .search_files => s.openFileSearch(),
         }
     }
 

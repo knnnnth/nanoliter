@@ -137,15 +137,8 @@ test "System Settings' panes open from the panel, which stays in its window (#12
     try std.testing.expect(s.height() <= view.max_height);
 }
 
-fn longList(t: *ui.Tester, s: *view.Nanolight, gpa: std.mem.Allocator) !void {
+fn longList(t: *ui.Tester) void {
     tests.press(t, &.{.{ .insert = "ho" }});
-    var found: @import("files.zig").List = .{ .allocator = gpa };
-    defer found.deinit();
-    for (0..@import("files.zig").max_rows) |i| {
-        var path: [64]u8 = undefined;
-        found.add(try std.fmt.bufPrint(&path, "/tmp/ho-file-{d}.txt", .{i}), false, .{ .score = 1 });
-    }
-    s.filesAnswered("ho", &found);
     t.frame();
 }
 
@@ -160,7 +153,7 @@ test "the panel keeps one height, and a long list shows whole rows" {
     }
     var prefs: tests.Prefs = .{};
     prefs.init();
-    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
+    var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
     defer s.found.deinit();
     s.host = prefs.host();
@@ -176,11 +169,11 @@ test "the panel keeps one height, and a long list shows whole rows" {
     tests.press(&t, &.{.{ .insert = "2+2" }});
     try std.testing.expectEqual(view.rows_height, s.last_h);
     tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward } });
-    try longList(&t, &s, gpa);
+    longList(&t);
     try std.testing.expectEqual(view.rows_height, s.last_h);
     try std.testing.expect(s.res.n > 8);
-    const last_entry = s.found.entries[s.res.rows[s.res.n - 1].file];
-    const last = last_entry.name();
+    // Text that appears only inside the Search Files row (not the footer action label).
+    const last = "Find files by name";
     const fold = view.rows_height - view.footer_h;
     // Below the fold it isn't drawn at all, rather than cut in half.
     try std.testing.expect(!t.hasText(last));
@@ -212,7 +205,7 @@ test "a frame shows the state it was built for: nothing is on its way" {
     }
     var prefs: tests.Prefs = .{};
     prefs.init();
-    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
+    var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
     defer s.found.deinit();
     s.host = prefs.host();
@@ -221,7 +214,7 @@ test "a frame shows the state it was built for: nothing is on its way" {
     try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.rows_height, .scale = 1 });
     defer t.deinit();
     t.settle(1);
-    try longList(&t, &s, gpa);
+    longList(&t);
     const steps = [_]enum { down, wheel_down, wheel_up, typed, up }{ .down, .wheel_down, .wheel_up, .typed, .up };
     for (steps) |step| {
         switch (step) {

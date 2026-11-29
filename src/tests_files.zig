@@ -1,10 +1,13 @@
-//! File search regression coverage.
+//! Path completion and File search regression coverage.
 const std = @import("std");
+const ui = @import("nanoui").ui;
 const Index = @import("apps.zig").Index;
 const view = @import("view.zig");
 const results = @import("results.zig");
+const file_search = @import("file_search.zig");
+const tests = @import("tests.zig");
 
-test "files and extra section heads fit the original window" {
+test "Path completion rows fit the original window and Root search ignores non-path file answers" {
     const gpa = std.testing.allocator;
     var ix: Index = .init(gpa);
     defer ix.deinit();
@@ -12,33 +15,42 @@ test "files and extra section heads fit the original window" {
         var buf: [64]u8 = undefined;
         try ix.add(name, try std.fmt.bufPrint(&buf, "/Applications/{s}.app", .{name}));
     }
-    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
+    var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
     defer s.found.deinit();
-    for ([_][]const u8{ "settings", "a" }) |q| {
-        s.query.set(q);
-        s.rebuild();
-        for ([_]bool{ false, true }) |exact| {
-            var found: @import("files.zig").List = .{ .allocator = gpa, .exact = exact };
-            defer found.deinit();
-            for (0..5) |i| {
-                var path: [64]u8 = undefined;
-                found.add(try std.fmt.bufPrint(&path, "/tmp/settings{d}", .{i}), false, .{ .score = 0 });
-            }
-            s.filesAnswered(q, &found);
-            try std.testing.expect(s.height() <= view.max_height);
-            var apps: usize = 0;
-            var file_heads: usize = 0;
-            for (s.res.slice(), 0..) |row, i| {
-                if (row.kind == .app) apps += 1;
-                if (s.res.section(i)) |head| {
-                    if (std.mem.eql(u8, head, "Files")) file_heads += 1;
-                }
-            }
-            try std.testing.expectEqual(@as(usize, if (std.mem.eql(u8, q, "settings")) 1 else 6), apps);
-            try std.testing.expectEqual(@as(usize, 1), file_heads);
-            if (exact) try std.testing.expectEqual(results.Kind.file, s.res.rows[0].kind);
+    // Root search ignores non-path file answers.
+    s.query.set("settings");
+    s.rebuild();
+    var non_path: @import("files.zig").List = .{ .allocator = gpa };
+    defer non_path.deinit();
+    non_path.add("/tmp/settings0", false, .{ .score = 10 });
+    s.filesAnswered("settings", &non_path);
+    try std.testing.expectEqual(@as(usize, 0), s.found.n);
+    for (s.res.slice()) |row| try std.testing.expect(row.kind != .file);
+
+    // Path completion in Root search accepts path answers without any toggle.
+    s.query.set("/tmp/settings");
+    s.rebuild();
+    for ([_]bool{ false, true }) |exact| {
+        var found: @import("files.zig").List = .{ .allocator = gpa, .exact = exact };
+        defer found.deinit();
+        for (0..@import("files.zig").max_rows) |i| {
+            var path: [64]u8 = undefined;
+            found.add(try std.fmt.bufPrint(&path, "/tmp/settings{d}", .{i}), false, .{ .score = 0 });
         }
+        s.filesAnswered("/tmp/settings", &found);
+        try std.testing.expect(s.height() <= view.max_height);
+        var file_heads: usize = 0;
+        var search_files_rows: usize = 0;
+        for (s.res.slice(), 0..) |row, i| {
+            if (row.kind == .search_files) search_files_rows += 1;
+            if (s.res.section(i)) |head| {
+                if (std.mem.eql(u8, head, "Files")) file_heads += 1;
+            }
+        }
+        try std.testing.expectEqual(@as(usize, 1), file_heads);
+        try std.testing.expectEqual(@as(usize, 0), search_files_rows);
+        if (exact) try std.testing.expectEqual(results.Kind.file, s.res.rows[0].kind);
     }
 }
 
@@ -120,7 +132,7 @@ test "cached path rows are filtered without directory IO" {
     try std.testing.expectEqual(@as(usize, 0), found.n);
 }
 
-test "apps, panes, files, Google and Ask & Search share the window budget" {
+test "apps, panes, and Search Files share the window budget" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
     const t = std.testing;
     var ix: Index = .init(t.allocator);
@@ -130,32 +142,27 @@ test "apps, panes, files, Google and Ask & Search share the window budget" {
         var path: [128]u8 = undefined;
         try ix.add(try std.fmt.bufPrint(&name, "Login {d}", .{i}), try std.fmt.bufPrint(&path, "/Applications/Login {d}.app", .{i}));
     }
-    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
+    var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
     defer s.found.deinit();
     s.query.set("login");
     s.rebuild();
-    var found: @import("files.zig").List = .{ .allocator = t.allocator };
-    defer found.deinit();
-    for (0..5) |i| {
-        var path: [64]u8 = undefined;
-        found.add(try std.fmt.bufPrint(&path, "/tmp/login{d}", .{i}), false, .{ .score = 1 });
-    }
-    s.filesAnswered("login", &found);
     var heads: usize = 0;
     var apps = false;
     var panes = false;
-    var files = false;
+    var search_files = false;
+    var file_rows = false;
     for (s.res.slice(), 0..) |row, i| {
         if (s.res.section(i) != null) heads += 1;
         switch (row.kind) {
             .app => apps = true,
             .pane => panes = true,
-            .file => files = true,
+            .search_files => search_files = true,
+            .file => file_rows = true,
             else => {},
         }
     }
-    try t.expect(apps and panes and files);
+    try t.expect(apps and panes and search_files and !file_rows);
     try t.expectEqual(@as(usize, 3), heads);
     try t.expect(s.res.n <= results.max_rows);
     try t.expect(s.height() <= view.max_height);
@@ -190,14 +197,15 @@ test "file icon allocations survive filtering, eviction and owning replacement" 
     try t.expectEqual(@as(usize, 0), destination.n);
 }
 
-test "file answers move icons only for the current enabled query" {
+test "Path completion answers move icons only for the current path query" {
     const t = std.testing;
     const files = @import("files.zig");
     var ix: Index = .init(t.allocator);
     defer ix.deinit();
-    var s: view.Nanolight = .{ .index = &ix, .files_on = true };
+    var s: view.Nanolight = .{ .index = &ix };
     defer s.query.deinit();
     defer s.found.deinit();
+    // Non-path queries never accept answers in Root search.
     s.query.set("report");
     s.rebuild();
     var found: files.List = .{ .allocator = t.allocator };
@@ -205,14 +213,17 @@ test "file answers move icons only for the current enabled query" {
     found.add("/tmp/report", false, .{ .score = 100 });
     found.entries[0].png = try t.allocator.dupe(u8, "worker icon");
     const bytes = found.entries[0].png.ptr;
-    s.filesAnswered("stale", &found);
+    s.filesAnswered("report", &found);
     try t.expectEqual(@as(usize, 1), found.n);
     try t.expectEqual(@as(usize, 0), s.found.n);
-    s.files_on = false;
-    s.filesAnswered("report", &found);
+
+    // Path completion works directly in Root search without any toggle.
+    s.query.set("/tmp/report");
+    s.rebuild();
+    s.filesAnswered("/tmp/stale", &found);
     try t.expectEqual(@as(usize, 1), found.n);
-    s.files_on = true;
-    s.filesAnswered("report", &found);
+    try t.expectEqual(@as(usize, 0), s.found.n);
+    s.filesAnswered("/tmp/report", &found);
     try t.expectEqual(@as(usize, 0), found.n);
     try t.expectEqual(bytes, s.found.entries[0].png.ptr);
     found.deinit();
@@ -221,7 +232,7 @@ test "file answers move icons only for the current enabled query" {
     defer replacement.deinit();
     replacement.add("/tmp/report2", false, .{ .score = 100 });
     replacement.entries[0].png = try t.allocator.dupe(u8, "replacement");
-    s.filesAnswered("report", &replacement);
+    s.filesAnswered("/tmp/report", &replacement);
     try t.expectEqualStrings("replacement", s.found.entries[0].png);
     s.query.clear();
     s.rebuild();
@@ -229,7 +240,6 @@ test "file answers move icons only for the current enabled query" {
 }
 
 test "file parent labels own a frame snapshot before deferred layout" {
-    const ui = @import("nanoui").ui;
     const files_view = @import("files_view.zig");
     const t = std.testing;
     var ix: Index = .init(t.allocator);
@@ -263,7 +273,6 @@ test "file parent labels own a frame snapshot before deferred layout" {
 
 test "home-relative file parents survive multiple rows and native text layout" {
     if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
-    const ui = @import("nanoui").ui;
     const files = @import("files.zig");
     const t = std.testing;
     const home = files.home();
@@ -299,10 +308,271 @@ test "home-relative file parents survive multiple rows and native text layout" {
     }
 }
 
-test "file preference keys are scoped under nanoliter.*" {
+test "file preference keys are scoped under nanoliter.* and files toggle is removed" {
     const t = std.testing;
     const files = @import("files.zig");
-    try t.expectEqualStrings("nanoliter.files", files.enabled_key);
+    try t.expect(!@hasDecl(files, "enabled_key"));
     try t.expectEqualStrings("nanoliter.files.locations", files.locations_key);
     try t.expectEqualStrings("nanoliter.files.exclusions", files.exclusions_key);
+}
+
+const FakeFileBackend = struct {
+    starts: usize = 0,
+    stops: usize = 0,
+    last_epoch: u64 = 0,
+    last_stopped_epoch: u64 = 0,
+    last_query_buf: [file_search.max_query]u8 = undefined,
+    last_query_len: usize = 0,
+    fail_start: bool = false,
+    timeout_paths: []const []const u8 = &.{},
+
+    fn backend(f: *FakeFileBackend) file_search.Backend {
+        return .{ .ctx = f, .start = start, .stop = stop };
+    }
+
+    fn lastQuery(f: *const FakeFileBackend) []const u8 {
+        return f.last_query_buf[0..f.last_query_len];
+    }
+
+    fn start(ctx: *anyopaque, epoch: u64, q: []const u8) bool {
+        const f: *FakeFileBackend = @ptrCast(@alignCast(ctx));
+        f.starts += 1;
+        f.last_epoch = epoch;
+        const n = @min(q.len, f.last_query_buf.len);
+        @memcpy(f.last_query_buf[0..n], q[0..n]);
+        f.last_query_len = n;
+        return !f.fail_start;
+    }
+
+    fn stop(ctx: *anyopaque, epoch: u64, partial_out: ?*(@import("files.zig").List)) void {
+        const f: *FakeFileBackend = @ptrCast(@alignCast(ctx));
+        f.stops += 1;
+        f.last_stopped_epoch = epoch;
+        if (partial_out) |out| {
+            for (f.timeout_paths, 0..) |p, idx| {
+                out.add(p, false, .{ .score = @intCast(100 - idx) });
+            }
+        }
+    }
+};
+
+fn makeResultList(gpa: std.mem.Allocator, paths: []const []const u8) @import("files.zig").List {
+    var list: @import("files.zig").List = .{ .allocator = gpa };
+    for (paths, 0..) |p, idx| {
+        list.add(p, false, .{ .score = @intCast(200 - idx) });
+    }
+    return list;
+}
+
+test "end-to-end Root search -> Search Files -> File search panel acceptance check" {
+    if (@import("builtin").os.tag != .macos) return error.SkipZigTest;
+    const gpa = std.testing.allocator;
+    const expect = std.testing.expect;
+    const expectEqual = std.testing.expectEqual;
+    const expectEqualStrings = std.testing.expectEqualStrings;
+
+    var ix: Index = .init(gpa);
+    defer ix.deinit();
+    try ix.add("Safari", "/Applications/Safari.app");
+
+    var fake: FakeFileBackend = .{};
+    var probe: tests.Probe = .{};
+    var s: view.Nanolight = .{ .index = &ix, .file_search = .init(gpa, fake.backend()) };
+    defer s.query.deinit();
+    defer s.found.deinit();
+    defer s.file_search.deinit();
+    s.host = .{
+        .ctx = &probe,
+        .open = struct {
+            fn f(ctx: *anyopaque, target: []const u8) void {
+                const p: *tests.Probe = @ptrCast(@alignCast(ctx));
+                @memcpy(p.opened[0..target.len], target);
+                p.opened_len = target.len;
+            }
+        }.f,
+        .hide = struct {
+            fn f(ctx: *anyopaque) void {
+                const p: *tests.Probe = @ptrCast(@alignCast(ctx));
+                p.hidden = true;
+            }
+        }.f,
+    };
+    s.reveal();
+    var t: ui.Tester = undefined;
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+    defer t.deinit();
+    t.settle(1);
+
+    // Step 1: Typing in Root search never runs a filename search.
+    // Top app keeps selection when matching; Search Files is appended under Use "<text>" with….
+    tests.press(&t, &.{.{ .insert = "saf" }});
+    try expectEqual(@as(usize, 0), fake.starts);
+    try expectEqual(results.Kind.app, s.res.rows[0].kind);
+    try expectEqual(@as(usize, 0), s.sel);
+    try expectEqual(results.Kind.search_files, s.res.rows[1].kind);
+    try expect(t.hasText("Use \"saf\" with…"));
+    try expect(t.hasText("Search Files"));
+
+    // Paths in Root search never offer Search Files.
+    tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "/tmp" } });
+    try expectEqual(@as(usize, 0), fake.starts);
+    try expect(!t.hasText("Search Files"));
+
+    // Step 1 (continued): Type "alpha" in Root search -> Search Files is first and selected;
+    // still zero filename searches started.
+    tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "alpha" } });
+    try expectEqual(@as(usize, 0), fake.starts);
+    try expectEqual(@as(usize, 1), s.res.n);
+    try expectEqual(results.Kind.search_files, s.res.rows[0].kind);
+    try expect(t.hasText("Use \"alpha\" with…"));
+
+    // Step 2: Press Return on Search Files -> enters File search in same fixed window,
+    // shows "Searching…", starts backend immediately.
+    tests.press(&t, &.{.{ .command = .insert_newline }});
+    try expect(s.file_search.open);
+    try expectEqual(view.rows_height, s.height());
+    try expectEqual(@as(usize, 1), fake.starts);
+    try expectEqualStrings("alpha", fake.lastQuery());
+    try expect(t.hasText(file_search.searching_text));
+    const epoch_alpha = fake.last_epoch;
+
+    // Deliver both alpha rows at once; first selected.
+    var alpha_res = makeResultList(gpa, &.{ "/tmp/alpha-one.txt", "/tmp/alpha-two.txt" });
+    defer alpha_res.deinit();
+    s.file_search.onFinished(epoch_alpha, &alpha_res);
+    t.frame();
+    try expect(t.hasText("alpha-one.txt"));
+    try expect(t.hasText("alpha-two.txt"));
+    try expect(!t.hasText(file_search.searching_text));
+    try expectEqual(@as(usize, 0), s.file_search.sel);
+
+    // Step 3: Arrow down to second file and wait 3 seconds -> stays on second file.
+    try expect(t.shortcut(.{ .key = ui.Shortcut.down }));
+    try expectEqual(@as(usize, 1), s.file_search.sel);
+    t.advance(3.0);
+    t.frame();
+    var stale_early = makeResultList(gpa, &.{"/tmp/early-a.txt"});
+    defer stale_early.deinit();
+    s.file_search.onFinished(epoch_alpha - 1, &stale_early);
+    t.frame();
+    try expectEqual(@as(usize, 1), s.file_search.sel);
+    try expect(t.hasText("alpha-two.txt"));
+    try expect(!t.hasText("early-a.txt"));
+
+    // Step 4: Select all and type "beta" -> alpha disappears immediately, "Searching…" shows,
+    // 90 ms debounce gates backend start, late alpha delivery is dropped, beta arrives at once.
+    t.textOps(&.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "beta" } });
+    t.frame();
+    try expect(!t.hasText("alpha-one.txt"));
+    try expect(!t.hasText("alpha-two.txt"));
+    try expect(t.hasText(file_search.searching_text));
+    try expectEqual(@as(usize, 0), s.file_search.sel);
+    try expectEqual(@as(usize, 1), fake.starts);
+    t.advance(0.05);
+    t.frame();
+    try expectEqual(@as(usize, 1), fake.starts);
+    t.advance(0.05);
+    t.frame();
+    try expectEqual(@as(usize, 2), fake.starts);
+    try expectEqualStrings("beta", fake.lastQuery());
+    const epoch_beta = fake.last_epoch;
+
+    var late_alpha = makeResultList(gpa, &.{"/tmp/alpha-one.txt"});
+    defer late_alpha.deinit();
+    s.file_search.onFinished(epoch_alpha, &late_alpha);
+    t.frame();
+    try expect(!t.hasText("alpha-one.txt"));
+
+    var beta_res = makeResultList(gpa, &.{ "/tmp/beta-one.txt", "/tmp/beta-two.txt" });
+    defer beta_res.deinit();
+    s.file_search.onFinished(epoch_beta, &beta_res);
+    t.frame();
+    try expect(t.hasText("beta-one.txt"));
+    try expect(t.hasText("beta-two.txt"));
+    try expectEqual(@as(usize, 0), s.file_search.sel);
+
+    // Step 5: Type "alpha" again, dismiss before results arrive, deliver while hidden (dropped),
+    // reopen -> lands in Root search with "alpha" kept and selected.
+    t.textOps(&.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "alpha" } });
+    t.advance(0.1);
+    t.frame();
+    const epoch_alpha2 = fake.last_epoch;
+    try expect(s.file_search.active);
+    s.dismiss();
+    try expect(!s.file_search.open);
+    try expectEqual(epoch_alpha2, fake.last_stopped_epoch);
+
+    var hidden_alpha = makeResultList(gpa, &.{"/tmp/alpha-hidden.txt"});
+    defer hidden_alpha.deinit();
+    s.file_search.onFinished(epoch_alpha2, &hidden_alpha);
+    s.reveal();
+    t.settle(1);
+    try expect(!s.file_search.open);
+    try expectEqualStrings("alpha", s.query.text());
+    try expect(t.hasText("Use \"alpha\" with…"));
+    try expect(!t.hasText("alpha-hidden.txt"));
+
+    // Step 6: Enter Search Files again ("alpha"), delete last letter ("alph"), retype ("alpha").
+    // Earlier same-text epoch is dropped; newest epoch lands.
+    tests.press(&t, &.{.{ .command = .insert_newline }});
+    try expect(s.file_search.open);
+    const epoch_same_1 = fake.last_epoch;
+    t.textOps(&.{.{ .command = .delete_backward }});
+    t.frame();
+    try expectEqualStrings("alph", s.query.text());
+    try expectEqual(epoch_same_1, fake.last_stopped_epoch);
+    t.textOps(&.{.{ .insert = "a" }});
+    t.advance(0.1);
+    t.frame();
+    const epoch_same_2 = fake.last_epoch;
+    try expect(epoch_same_2 != epoch_same_1);
+
+    var stale_same = makeResultList(gpa, &.{"/tmp/alpha-stale.txt"});
+    defer stale_same.deinit();
+    s.file_search.onFinished(epoch_same_1, &stale_same);
+    t.frame();
+    try expect(!t.hasText("alpha-stale.txt"));
+
+    var fresh_same = makeResultList(gpa, &.{"/tmp/alpha-fresh.txt"});
+    defer fresh_same.deinit();
+    s.file_search.onFinished(epoch_same_2, &fresh_same);
+    t.frame();
+    try expect(t.hasText("alpha-fresh.txt"));
+
+    // Return opens the selected file and hides the panel.
+    probe = .{};
+    t.textOps(&.{.{ .command = .insert_newline }});
+    try expectEqualStrings("/tmp/alpha-fresh.txt", probe.opened[0..probe.opened_len]);
+    try expect(probe.hidden);
+
+    // Esc in File search returns to Root search with text intact.
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    t.frame();
+    try expect(!s.file_search.open);
+    try expectEqualStrings("alpha", s.query.text());
+    try expect(t.hasText("Use \"alpha\" with…"));
+
+    // Honest empty, failure, and 2-second timeout with partial results.
+    tests.press(&t, &.{.{ .command = .insert_newline }});
+    var empty_res: @import("files.zig").List = .{ .allocator = gpa };
+    defer empty_res.deinit();
+    s.file_search.onFinished(fake.last_epoch, &empty_res);
+    t.frame();
+    try expect(t.hasText(file_search.empty_text));
+
+    fake.fail_start = true;
+    t.textOps(&.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "broken" } });
+    t.advance(0.1);
+    t.frame();
+    try expect(t.hasText(file_search.failed_text));
+
+    fake.fail_start = false;
+    fake.timeout_paths = &.{"/tmp/partial-hit.txt"};
+    t.textOps(&.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "slow" } });
+    t.advance(0.1);
+    t.frame();
+    t.advance(2.1);
+    t.frame();
+    try expect(t.hasText(file_search.timeout_text));
+    try expect(t.hasText("partial-hit.txt"));
 }

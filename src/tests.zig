@@ -11,6 +11,7 @@ test {
     _ = @import("calc.zig");
     _ = @import("currency.zig");
     _ = @import("results.zig");
+    _ = @import("file_search.zig");
     _ = @import("promo_camera.zig");
     _ = @import("palette.zig");
     _ = @import("apps.zig");
@@ -121,15 +122,22 @@ test "the panel finds, moves, answers and hands off" {
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqualStrings("3072", t.clipboard.items);
 
-    // Anything else: no web, AI, or browser fallback rows.
+    // Anything else: Search Files under Use "<text>" with… on macOS;
+    // zero web, AI, or browser fallback rows.
     probe = .{};
     press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "liquid glass" } });
-    try std.testing.expectEqual(@as(usize, 0), s.res.n);
+    if (@import("builtin").os.tag == .macos) {
+        try std.testing.expectEqual(@as(usize, 1), s.res.n);
+        try std.testing.expectEqual(results.Kind.search_files, s.res.rows[0].kind);
+        try std.testing.expect(t.hasText("Use \"liquid glass\" with…"));
+        try std.testing.expect(t.hasText("Search Files"));
+    } else {
+        try std.testing.expectEqual(@as(usize, 0), s.res.n);
+    }
     try std.testing.expect(!t.containsText("Search Google"));
     try std.testing.expect(!t.containsText("Ask Grok"));
     try std.testing.expect(!t.containsText("Ask Claude"));
     try std.testing.expect(!t.containsText("Search X"));
-    press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqual(@as(usize, 0), probe.opened_len);
     try std.testing.expect(!probe.hidden);
 
@@ -307,6 +315,7 @@ test "settings opens from ⌘,, from typing, and from the gear" {
     t.settle(1);
     try std.testing.expect(s.settings_ui.open);
     try std.testing.expect(t.hasText("Open at Login"));
+    try std.testing.expect(!t.hasText("File Search"));
     try std.testing.expect(!t.hasText("Google Suggestions"));
     try std.testing.expect(!t.hasText("Open Searches in Browser"));
     try std.testing.expect(!t.hasText("Ask Claude"));
@@ -355,16 +364,12 @@ test "settings opens from ⌘,, from typing, and from the gear" {
         try std.testing.expectEqual(shortcut.Choice.opt_space, prefs.applied.?);
     }
 
-    // ↓ onto the first toggle row (File Search on Mac, Open at Login elsewhere), Return flips it.
+    // ↓ onto the first toggle row (Open at Login), Return flips it.
     _ = t.shortcut(.{ .key = ui.Shortcut.down });
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqual(@as(usize, 1), s.settings_ui.sel);
     try std.testing.expectEqual(true, s.settings_ui.open);
-    if (@import("builtin").os.tag == .macos) {
-        try std.testing.expect(s.files_on);
-    } else {
-        try std.testing.expect(prefs.login_on);
-    }
+    try std.testing.expect(prefs.login_on);
     try std.testing.expect(s.height() <= view.max_height);
 }
 

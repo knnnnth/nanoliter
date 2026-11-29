@@ -1,7 +1,8 @@
 //! What Root search lists for a query, in order: the answer when it is math or
 //! currency, the apps that match it (or, with no query, suggestions), Settings,
-//! System Settings panes, and Path completion / file rows. Arbitrary text that
-//! matches nothing produces no web, AI, or browser fallback rows.
+//! System Settings panes, Path completion rows (for `/` or `~`), and the
+//! explicit Search Files row under `Use "<text>" with…` for searchable text.
+//! Root search never searches files by name and never adds web/AI fallbacks.
 const std = @import("std");
 const search = @import("search.zig");
 const files = @import("files.zig");
@@ -21,11 +22,14 @@ pub const Kind = enum {
     /// A currency conversion (`Row` carries none; `Results.answer` holds it).
     currency,
     app,
+    /// Path completion row (`/` or `~`) in Root search.
     file,
     /// Nanoliter's own Settings, listed when the query asks for them.
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
     pane,
+    /// Explicit Search Files row under `Use "<text>" with…`, entering File search.
+    search_files,
 
     /// The row's kind as its trailing label shows it.
     pub fn label(k: Kind) []const u8 {
@@ -36,6 +40,7 @@ pub const Kind = enum {
             .file => "File",
             .settings => "Nanoliter",
             .pane => "System Settings",
+            .search_files => "File search",
         };
     }
 
@@ -48,16 +53,7 @@ pub const Kind = enum {
             .file => "Open",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
-        };
-    }
-
-    fn section(k: Kind, suggested: bool) []const u8 {
-        return switch (k) {
-            .calc, .currency => "Calculator",
-            .app => if (suggested) "Suggestions" else "Applications",
-            .file => "Files",
-            .settings => "Nanoliter",
-            .pane => "System Settings",
+            .search_files => "Search Files",
         };
     }
 };
@@ -87,17 +83,22 @@ pub const Results = struct {
     /// A whole answer in hexadecimal too ("0xC00"), else empty.
     hex_buf: [24]u8 = undefined,
     hex: []const u8 = "",
+    /// Section header for Search Files: `Use "<text>" with…`.
+    use_head_buf: [280]u8 = undefined,
+    use_head_len: usize = 0,
 
     pub fn slice(r: *const Results) []const Row {
         return r.rows[0..r.n];
     }
 
-    /// Lists what `query` finds in the app index, System Settings panes, and
-    /// files, or `suggestions` when the query is empty.
+    /// Lists what `query` finds in the app index, System Settings panes,
+    /// Path completion (`/` or `~`), and the explicit Search Files handoff,
+    /// or `suggestions` when the query is empty.
     pub fn build(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, found: *const files.List) void {
         const boost = ix.launches.items;
         r.n = 0;
-        const query = std.mem.trim(u8, query_in, " ");
+        r.use_head_len = 0;
+        const query = std.mem.trim(u8, query_in, " \t\r\n");
         r.suggested = query.len == 0;
         if (query.len == 0) {
             for (suggestions[0..@min(suggestions.len, max_apps)]) |i| r.push(.{ .kind = .app, .app = i });
@@ -122,20 +123,31 @@ pub const Results = struct {
             for (ranked[0..n]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
             return;
         }
+        // Root search includes file rows only for Path completion (`/` or `~`).
+        const is_path = files.isPath(query);
+        const path_found: usize = if (is_path) found.n else 0;
+        // Search Files is offered for searchable non-path text (2+ printable chars on macOS).
+        const search_files = files.eligible(query);
+        if (search_files) {
+            const head = std.fmt.bufPrint(&r.use_head_buf, "Use \"{s}\" with…", .{query}) catch "Use with…";
+            r.use_head_len = head.len;
+        }
         var pane_rows: [max_panes]search.Ranked = undefined;
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
         const heads: usize = @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
-            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(found.n > 0));
+            @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(path_found > 0)) +
+            @as(usize, @intFromBool(search_files));
         const limit = max_rows -| (heads -| 3);
-        const fixed: usize = @intFromBool(settings);
+        const fixed: usize = @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(search_files));
         const first_pane: usize = @intFromBool(np > 0);
-        const file_row: usize = @intFromBool(found.n > 0);
-        // Apps come first. Panes and files each claim a row if present.
+        const file_row: usize = @intFromBool(path_found > 0);
+        // Apps come first. Panes and Path completion each claim a row if present;
+        // Search Files is always appended under `Use "<text>" with…`.
         const app_count = @min(n, limit -| fixed -| first_pane -| file_row);
         const pane_count = @min(np, limit -| fixed -| file_row -| app_count);
-        const count = @min(found.n, limit -| fixed -| app_count -| pane_count);
+        const count = @min(path_found, limit -| fixed -| app_count -| pane_count);
         // An exact path leads, with its siblings under one Files head.
-        if (found.exact) for (0..count) |i| {
+        if (is_path and found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
         };
         for (ranked[0..app_count]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
@@ -143,9 +155,10 @@ pub const Results = struct {
         // the apps: Return still opens System Settings, a key away from this.
         if (settings) r.push(.{ .kind = .settings });
         for (pane_rows[0..pane_count]) |x| r.push(.{ .kind = .pane, .app = x.index, .match = x.match });
-        if (!found.exact) for (0..count) |i| {
+        if (is_path and !found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
         };
+        if (search_files) r.push(.{ .kind = .search_files });
     }
 
     /// "settings" and "preferences", the words people type for this.
@@ -163,11 +176,21 @@ pub const Results = struct {
         r.n += 1;
     }
 
+    fn sectionName(r: *const Results, k: Kind) []const u8 {
+        return switch (k) {
+            .calc, .currency => "Calculator",
+            .app => if (r.suggested) "Suggestions" else "Applications",
+            .file => "Files",
+            .settings => "Nanoliter",
+            .pane => "System Settings",
+            .search_files => r.use_head_buf[0..r.use_head_len],
+        };
+    }
+
     /// The header above row `i`, if a section starts there.
     pub fn section(r: *const Results, i: usize) ?[]const u8 {
-        const k = r.rows[i].kind;
-        const name = k.section(r.suggested);
-        if (i > 0 and std.mem.eql(u8, r.rows[i - 1].kind.section(r.suggested), name)) return null;
+        const name = r.sectionName(r.rows[i].kind);
+        if (i > 0 and std.mem.eql(u8, r.sectionName(r.rows[i - 1].kind), name)) return null;
         return name;
     }
 };
@@ -196,16 +219,23 @@ test "currency is listed like math, without inventing a rate" {
     try t.expect(r.rows[0].kind != .currency);
 }
 
-test "math and apps match locally; unmatched text produces no web or AI rows" {
+test "math, apps, and Search Files handoff in Root search" {
     const t = std.testing;
     var ix = try testIndex(t.allocator, &.{ "Safari", "System Settings", "Calculator" });
     defer ix.deinit();
     var r: Results = .{};
     r.build("saf", &ix, &.{}, &.{});
-    try t.expectEqual(@as(usize, 1), r.n);
     try t.expectEqual(Kind.app, r.rows[0].kind);
     try t.expectEqual(@as(u32, 0), r.rows[0].app);
     try t.expectEqualStrings("Applications", r.section(0).?);
+    if (mac) {
+        // Top match keeps row 0; Search Files is appended under Use "<text>" with….
+        try t.expectEqual(@as(usize, 2), r.n);
+        try t.expectEqual(Kind.search_files, r.rows[1].kind);
+        try t.expectEqualStrings("Use \"saf\" with…", r.section(1).?);
+    } else {
+        try t.expectEqual(@as(usize, 1), r.n);
+    }
     r.build("2^10 * 3", &ix, &.{}, &.{});
     try t.expectEqual(Kind.calc, r.rows[0].kind);
     try t.expectEqualStrings("3,072", r.answer);
@@ -214,15 +244,36 @@ test "math and apps match locally; unmatched text produces no web or AI rows" {
     r.build("", &ix, &.{ 2, 0 }, &.{});
     try t.expectEqual(@as(usize, 2), r.n);
     try t.expectEqualStrings("Suggestions", r.section(0).?);
-    // Arbitrary unmatched text produces zero web, AI, or browser fallback rows.
-    r.build("liquid glass", &ix, &.{}, &.{});
+    // Below 2 chars: no Search Files row.
+    r.build("z", &ix, &.{}, &.{});
     try t.expectEqual(@as(usize, 0), r.n);
-    // "settings": System Settings first, Nanoliter's own a row under it.
+    // Arbitrary unmatched text (2+ chars): Search Files is first and selected on macOS;
+    // zero web, AI, or browser fallback rows.
+    r.build("liquid glass", &ix, &.{}, &.{});
+    if (mac) {
+        try t.expectEqual(@as(usize, 1), r.n);
+        try t.expectEqual(Kind.search_files, r.rows[0].kind);
+        try t.expectEqualStrings("Use \"liquid glass\" with…", r.section(0).?);
+    } else {
+        try t.expectEqual(@as(usize, 0), r.n);
+    }
+    // Paths never offer Search Files and only splice Path completion rows.
+    var path_found: files.List = .{ .allocator = t.allocator, .exact = true };
+    defer path_found.deinit();
+    path_found.add("/tmp", true, .{ .score = 2000 });
+    r.build("/tmp", &ix, &.{}, &path_found);
+    try t.expectEqual(@as(usize, 1), r.n);
+    try t.expectEqual(Kind.file, r.rows[0].kind);
+    try t.expectEqualStrings("Files", r.section(0).?);
+    // Non-path queries ignore stale entries in `found` (Root search never searches files by name).
+    r.build("liquid glass", &ix, &.{}, &path_found);
+    for (r.slice()) |row| try t.expect(row.kind != .file);
+    // "settings": System Settings first, Nanoliter's own a row under it, then Search Files on macOS.
     r.build("settings", &ix, &.{}, &.{});
     try t.expectEqual(Kind.app, r.rows[0].kind);
     try t.expectEqual(@as(u32, 1), r.rows[0].app);
     try t.expectEqual(Kind.settings, r.rows[1].kind);
-    try t.expectEqual(@as(usize, 2), r.n);
+    try t.expectEqual(@as(usize, if (mac) 3 else 2), r.n);
 }
 
 test "System Settings' panes come under the apps (#12)" {
@@ -244,34 +295,19 @@ test "System Settings' panes come under the apps (#12)" {
     try t.expectEqual(@as(usize, 1), r.n);
 }
 
-test "apps, panes, and files stay within max_rows" {
+test "apps, panes, and Search Files stay within max_rows" {
     if (!mac) return error.SkipZigTest;
     const t = std.testing;
     var ix = try testIndex(t.allocator, &.{ "Home", "Hopper", "Hotspot Shield", "Photos", "Shortcuts", "Photo Booth", "Phone" });
     defer ix.deinit();
     var r: Results = .{};
     r.build("ho", &ix, &.{}, &.{});
-    var apps_n: usize = 0;
-    var panes_n: usize = 0;
-    for (r.slice()) |row| switch (row.kind) {
-        .app => apps_n += 1,
-        .pane => panes_n += 1,
-        else => {},
-    };
-    try t.expectEqual(@as(usize, max_apps), apps_n);
-    try t.expect(panes_n > 0 and panes_n <= max_panes);
-    try t.expect(r.n <= max_rows);
-    var found: files.List = .{ .allocator = t.allocator };
-    defer found.deinit();
-    for (0..files.max_rows) |i| {
-        var path: [64]u8 = undefined;
-        found.add(try std.fmt.bufPrint(&path, "/tmp/ho{d}", .{i}), false, .{ .score = 1 });
-    }
-    r.build("ho", &ix, &.{}, &found);
     var counts = std.enums.EnumArray(Kind, usize).initFill(0);
     for (r.slice()) |row| counts.set(row.kind, counts.get(row.kind) + 1);
     try t.expectEqual(@as(usize, max_apps), counts.get(.app));
     try t.expectEqual(@as(usize, max_panes), counts.get(.pane));
-    try t.expect(counts.get(.file) > 0);
+    try t.expectEqual(@as(usize, 1), counts.get(.search_files));
+    try t.expectEqual(@as(usize, 0), counts.get(.file));
+    try t.expectEqual(Kind.search_files, r.rows[r.n - 1].kind);
     try t.expect(r.n <= max_rows);
 }
