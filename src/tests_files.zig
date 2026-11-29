@@ -569,20 +569,39 @@ test "end-to-end Root search -> Search Files -> File search panel acceptance che
     t.frame();
     try expect(t.hasText("alpha-fresh.txt"));
 
-    // Return opens the selected file and hides the panel.
-    probe = .{};
-    t.textOps(&.{.{ .command = .insert_newline }});
-    try expectEqualStrings("/tmp/alpha-fresh.txt", probe.opened[0..probe.opened_len]);
-    try expect(probe.hidden);
-
-    // Esc in File search returns to Root search with text intact.
+    // First Esc in File search clears the input field and stays in File search;
+    // second Esc on an empty field pops back to Root search.
+    _ = t.shortcut(.{ .key = ui.Shortcut.escape });
+    t.frame();
+    try expect(s.file_search.open);
+    try expectEqualStrings("", s.query.text());
+    try expectEqual(@as(usize, 0), s.file_search.results.n);
+    try expect(t.hasText("Back"));
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
     t.frame();
     try expect(!s.file_search.open);
-    try expectEqualStrings("alpha", s.query.text());
-    try expect(t.hasText("Use \"alpha\" with…"));
+    try expectEqualStrings("", s.query.text());
+
+    // Re-enter File search with "alpha", deliver a result, and press Return: opens the file,
+    // hides the panel, and clears the field so the next open starts blank.
+    tests.press(&t, &.{.{ .insert = "alpha" }});
+    tests.press(&t, &.{.{ .command = .insert_newline }});
+    var open_res = makeResultList(gpa, &.{"/tmp/alpha-open.txt"});
+    defer open_res.deinit();
+    s.file_search.onFinished(fake.last_epoch, &open_res);
+    t.frame();
+    probe = .{};
+    t.textOps(&.{.{ .command = .insert_newline }});
+    try expectEqualStrings("/tmp/alpha-open.txt", probe.opened[0..probe.opened_len]);
+    try expect(probe.hidden);
+    try expectEqualStrings("", s.query.text());
+    s.reveal();
+    t.settle(1);
+    try expect(!s.file_search.open);
+    try expectEqualStrings("", s.query.text());
 
     // Honest empty, failure, and 2-second timeout with partial results.
+    tests.press(&t, &.{.{ .insert = "alpha" }});
     tests.press(&t, &.{.{ .command = .insert_newline }});
     var empty_res: @import("files.zig").List = .{ .allocator = gpa };
     defer empty_res.deinit();

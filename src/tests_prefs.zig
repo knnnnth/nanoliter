@@ -126,8 +126,11 @@ test "System Settings' panes open from the panel, which stays in its window (#12
     tests.press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqualStrings("x-apple.systempreferences:com.apple.LoginItems-Settings.extension", prefs.probe.opened[0..prefs.probe.opened_len]);
     try std.testing.expect(prefs.probe.hidden);
+    try std.testing.expectEqualStrings("", s.query.text());
     s.reveal();
-    tests.press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "sound" } });
+    t.settle(1);
+    try std.testing.expectEqualStrings("", s.query.text());
+    tests.press(&t, &.{.{ .insert = "sound" }});
     for (0..s.res.n) |_| {
         if (s.res.rows[s.sel].kind == .pane) break;
         _ = t.shortcut(.{ .key = ui.Shortcut.down });

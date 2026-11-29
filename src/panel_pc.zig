@@ -92,6 +92,16 @@ pub fn resize(w: *nanoui.Window, h: f32) void {
 /// The panel draws its own corners here: nothing under it to round.
 pub fn corners(_: f32) void {}
 
+pub fn hidden() void {}
+
+pub fn isHiding() bool {
+    return false;
+}
+
+pub fn hide(w: *nanoui.Window) void {
+    w.hide();
+}
+
 /// After `show`: on X11 the window manager is given the hot key's time, or
 /// it may refuse the panel the focus (focus stealing prevention).
 pub fn shown(w: *nanoui.Window) void {

@@ -111,6 +111,8 @@ pub const Nanolight = struct {
     fs_built: u64 = 1,
     /// Last monotonic clock reading in milliseconds.
     now_ms: i64 = 0,
+    /// Clear the input field on next `reveal()` after a copy action (calc/currency).
+    clear_on_reveal: bool = false,
     /// Currency: last answer, cache, and whether a fetch is out / failed.
     fx: ?@import("currency.zig").Answer = null,
     fx_cache: @import("currency.zig").Cache = .{},
@@ -125,9 +127,15 @@ pub const Nanolight = struct {
         s.settings_ui.hide();
     }
 
-    /// Called as it is shown: always lands in Root search with the last query kept and selected.
+    /// Called as it is shown: always lands in Root search; blank after a positive
+    /// action, otherwise keeping the last query selected.
     pub fn reveal(s: *Nanolight) void {
         s.dismiss();
+        if (s.clear_on_reveal) {
+            s.query.clear();
+            s.found.deinit();
+            s.clear_on_reveal = false;
+        }
         s.shown +%= 1;
         // Suggestions follow what was opened since.
         s.built = 1;
@@ -347,6 +355,7 @@ pub const Nanolight = struct {
         const h = std.hash.Wyhash.hash(0, q);
         if (h == s.built) return;
         s.built = h;
+        s.clear_on_reveal = false;
         files_view.rebuild(s);
         const currency = @import("currency.zig");
         s.fx = null;
@@ -560,6 +569,7 @@ pub const Nanolight = struct {
                 const v = @import("calc.zig").eval(s.query.text()) orelse return;
                 c.clipboard.write(c.clipboard.ctx, @import("calc.zig").format(&buf, v, false));
                 s.copied_at = c.time;
+                s.clear_on_reveal = true;
                 return;
             },
             .currency => {
@@ -567,6 +577,7 @@ pub const Nanolight = struct {
                 var buf: [64]u8 = undefined;
                 c.clipboard.write(c.clipboard.ctx, @import("currency.zig").format(&buf, a.value, false));
                 s.copied_at = c.time;
+                s.clear_on_reveal = true;
                 return;
             },
             .app => {
@@ -574,7 +585,13 @@ pub const Nanolight = struct {
                 s.go(s.index.apps.items[r.app].path);
             },
             .file => s.go(s.found.entries[r.file].path()),
-            .settings => s.openSettings(),
+            .settings => {
+                s.query.clear();
+                s.found.deinit();
+                s.built = 1;
+                s.clear_on_reveal = false;
+                s.openSettings();
+            },
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
             .search_files => s.openFileSearch(),
         }
@@ -587,6 +604,11 @@ pub const Nanolight = struct {
     fn go(s: *Nanolight, target: []const u8) void {
         const h = s.host orelse return;
         h.open(h.ctx, target);
+        s.query.clear();
+        s.found.deinit();
+        s.file_search.dismiss();
+        s.built = 1;
+        s.clear_on_reveal = false;
         h.hide(h.ctx);
     }
 };

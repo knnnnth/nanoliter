@@ -12,10 +12,20 @@ const view = @import("view.zig");
 var glass: ?objc.Object = null;
 /// What moves with the next frame shown: the height the glass goes to.
 var wanted: ?f32 = null;
+/// Window waiting for its first fresh Metal drawable before fading in, so
+/// the previous showing's cached frame is never seen at alpha > 0.
+var fade_pending: ?*nanoui.Window = null;
+/// True while the window is fading out before `orderOut:`.
+var hiding: bool = false;
+/// Monotonic show/hide counter so earlier fade timers never interfere with
+/// a newer show or hide.
+var show_gen: u64 = 0;
+var fallback_gen: u64 = 0;
+var hide_gen: u64 = 0;
 
-pub fn adjust(o: *nanoui.WindowOptions, hidden: bool, h: f32) void {
-    o.width = if (hidden) view.width else view.width + 2 * view.shadow_margin;
-    o.height = if (hidden) h else view.max_height + 2 * view.shadow_margin;
+pub fn adjust(o: *nanoui.WindowOptions, is_hidden: bool, h: f32) void {
+    o.width = if (is_hidden) view.width else view.width + 2 * view.shadow_margin;
+    o.height = if (is_hidden) h else view.max_height + 2 * view.shadow_margin;
     o.title_bar = .popover;
 }
 
@@ -26,6 +36,10 @@ pub fn setup(app: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, h: f32) vo
     // mode gets a hard black outline round its pixels.
     s.margin = view.shadow_margin;
     s.window_fades = true;
+    // The NSPanel is already created as a non-activating popover; clear
+    // `title_bar` afterward so nanoui delegates resign-key hiding to our
+    // `keyChanged` callback, letting clicks outside fade out too.
+    w.title_bar = .default;
     objc.msg(void, w.nswindow, "setHasShadow:", .{objc.NO});
     glass = backdrop(w, s.theme.radius(), h);
     if (w.surface) |surface| {
@@ -53,8 +67,47 @@ pub fn place(w: *nanoui.Window) void {
     // The panel there; the window is the shadow's margin bigger.
     w.setPosition(f.origin.x + (f.size.width - view.width) / 2 - view.shadow_margin, top + f.size.height * 0.2 - view.shadow_margin);
     // Unseen as it orders in: it still holds the frame it hid with, until
-    // the next one is drawn (issue #9). `shown` fades it in.
+    // the next one is drawn (issue #9). `shown` + `afterFrame` fade it in
+    // only after the fresh drawable lands.
+    hiding = false;
+    fade_pending = null;
+    show_gen +%= 1;
+    objc.msg(void, w.nswindow, "setIgnoresMouseEvents:", .{objc.NO});
+    setAlpha(w, 0, 0);
     objc.msg(void, w.nswindow, "setAlphaValue:", .{@as(f64, 0)});
+}
+
+/// Immediately cancel any pending fade-in or fade-out state.
+pub fn hidden() void {
+    hiding = false;
+    fade_pending = null;
+    show_gen +%= 1;
+}
+
+/// Whether the window is currently animating its fade-out.
+pub fn isHiding() bool {
+    return hiding;
+}
+
+/// Fade the panel out smoothly, letting clicks pass through at once, then order out.
+pub fn hide(w: *nanoui.Window) void {
+    if (!w.isVisible() or hiding) return;
+    hiding = true;
+    fade_pending = null;
+    show_gen +%= 1;
+    hide_gen = show_gen;
+    if (w.surface) |s| s.is_visible = false;
+    objc.msg(void, w.nswindow, "setIgnoresMouseEvents:", .{objc.YES});
+    setAlpha(w, 0, fade_s);
+    nanoui.App.after(@intFromFloat(fade_s * 1000 + 15), w, struct {
+        fn f(ctx: ?*anyopaque) callconv(.c) void {
+            if (hide_gen != show_gen) return;
+            const win: *nanoui.Window = @ptrCast(@alignCast(ctx.?));
+            hiding = false;
+            objc.msg(void, win.nswindow, "setIgnoresMouseEvents:", .{objc.NO});
+            win.hide();
+        }
+    }.f);
 }
 
 /// The glass to the panel's height, in the frame that shows it: a key's
@@ -75,25 +128,39 @@ fn stepFor(has_drawable: bool, visible: bool) Step {
     return if (visible) .ask else .wait;
 }
 
-/// True when native views moved: nanoui then presents this frame in the
-/// same transaction as they move.
+/// True when native views moved or a fresh show started fading in: nanoui
+/// then presents this frame in the same transaction so the new Metal drawable
+/// is committed before alpha rises above 0.
 fn afterFrame(_: ?*anyopaque, s: *nanoui.Surface) bool {
-    if (wanted == null) return false;
-    switch (stepFor(s.renderer.given_drawable != null, s.visible())) {
-        .wait => return false,
-        .ask => {
-            s.requestFrame();
-            return false;
-        },
-        .move => {},
+    var sync_present = false;
+    const step = stepFor(s.renderer.given_drawable != null, s.visible());
+    if (wanted != null) {
+        switch (step) {
+            .wait => {},
+            .ask => s.requestFrame(),
+            .move => {
+                // The glass's own layers would otherwise ease to their new size.
+                objc.msg(void, objc.class("CATransaction"), "setDisableActions:", .{objc.YES});
+                if (wanted) |h| {
+                    if (glass) |g| objc.msg(void, g, "setFrame:", .{glassFrame(h)});
+                }
+                wanted = null;
+                sync_present = true;
+            },
+        }
     }
-    // The glass's own layers would otherwise ease to their new size.
-    objc.msg(void, objc.class("CATransaction"), "setDisableActions:", .{objc.YES});
-    if (wanted) |h| {
-        if (glass) |g| objc.msg(void, g, "setFrame:", .{glassFrame(h)});
+    if (fade_pending) |w| {
+        switch (step) {
+            .wait => {},
+            .ask => s.requestFrame(),
+            .move => {
+                fade_pending = null;
+                fadeIn(w);
+                sync_present = true;
+            },
+        }
     }
-    wanted = null;
-    return true;
+    return sync_present;
 }
 
 /// Whether the panel has the keys.
@@ -101,30 +168,39 @@ pub fn focused(w: *nanoui.Window) bool {
     return w.isFocused();
 }
 
-/// After `show`: the window fades in, the system's glass and the panel
-/// together. The panel's entrance couldn't be drawn over that glass (it
-/// is the system's, at full strength at once), so the window has it; the
-/// fade also hides the frame left from the last showing while the panel
-/// draws its new one.
+/// After `show`: arm the fade-in to begin in `afterFrame` once the first fresh
+/// Metal drawable is ready, so the cached frame from the previous session is
+/// never visible for even a single frame.
 pub fn shown(w: *nanoui.Window) void {
-    const pool = objc.Pool.push();
-    defer pool.pop();
-    const cls = objc.class("NSAnimationContext");
-    objc.msg(void, cls, "beginGrouping", .{});
-    objc.msg(void, objc.msg(objc.Object, cls, "currentContext", .{}), "setDuration:", .{fade_s});
-    objc.msg(void, objc.msg(objc.Object, w.nswindow, "animator", .{}), "setAlphaValue:", .{@as(f64, 1)});
-    objc.msg(void, cls, "endGrouping", .{});
-    // Whole once the fade is over, whatever became of it: a launcher
+    fade_pending = w;
+    fallback_gen = show_gen;
+    // Whole once the fade is over (or if no drawable arrived): a launcher
     // left see-through would be worse than one that didn't fade.
-    nanoui.App.after(@intFromFloat(fade_s * 1000 + 80), w, struct {
+    nanoui.App.after(@intFromFloat(fade_s * 1000 + 60), w, struct {
         fn f(ctx: ?*anyopaque) callconv(.c) void {
+            if (fallback_gen != show_gen) return;
             const win: *nanoui.Window = @ptrCast(@alignCast(ctx.?));
+            fade_pending = null;
             if (win.isVisible()) objc.msg(void, win.nswindow, "setAlphaValue:", .{@as(f64, 1)});
         }
     }.f);
 }
 
-const fade_s: f64 = 0.12;
+fn fadeIn(w: *nanoui.Window) void {
+    setAlpha(w, 1, fade_s);
+}
+
+fn setAlpha(w: *nanoui.Window, alpha: f64, duration: f64) void {
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const cls = objc.class("NSAnimationContext");
+    objc.msg(void, cls, "beginGrouping", .{});
+    objc.msg(void, objc.msg(objc.Object, cls, "currentContext", .{}), "setDuration:", .{duration});
+    objc.msg(void, objc.msg(objc.Object, w.nswindow, "animator", .{}), "setAlphaValue:", .{alpha});
+    objc.msg(void, cls, "endGrouping", .{});
+}
+
+const fade_s: f64 = 0.02;
 
 /// Puts the system's vibrancy under the panel (NSVisualEffectView, as
 /// launchers use), `height` tall, the shadow's margin in. Not

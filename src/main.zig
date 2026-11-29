@@ -168,15 +168,14 @@ pub const Live = struct {
         l.s.dismiss();
         if (l.recorder.active()) record(l, false);
         l.through.stop();
-        // The Mac's popover hides itself; elsewhere the panel goes as
-        // another window takes the keys.
-        if (!mac and w.isVisible()) w.hide();
+        if (w.isVisible()) panel.hide(w) else panel.hidden();
     }
 
     fn hide(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         l.s.dismiss();
-        if (l.window) |w| w.hide();
+        l.through.stop();
+        if (l.window) |w| panel.hide(w) else panel.hidden();
     }
 
     /// The window (or the Mac's glass under the panel) to its height.
@@ -205,17 +204,19 @@ pub const Live = struct {
     fn toggle(ctx: *anyopaque) void {
         const l: *Live = @ptrCast(@alignCast(ctx));
         const w = l.window orelse return;
-        const showing = w.isVisible() and panel.focused(w);
+        const showing = w.isVisible() and panel.focused(w) and !panel.isHiding();
         l.o.pressed(showing);
         if (showing) {
             l.s.dismiss();
-            return w.hide();
+            l.through.stop();
+            return panel.hide(w);
         }
         // Freed a key in System Settings, quit a launcher: look again.
         if (l.o.active) l.o.refresh();
         panel.place(w);
         l.refreshApps();
         l.s.reveal();
+        l.s.rebuild();
         w.show();
         panel.shown(w);
         l.through.start();
@@ -294,6 +295,7 @@ pub const Live = struct {
 
     fn welcome(l: *Live, item: *nanoui.menu.Item) void {
         l.o.start(l.choice);
+        panel.hidden();
         if (l.window) |w| if (w.isVisible()) w.hide();
         l.menuShow(item);
     }
@@ -304,7 +306,7 @@ pub const Live = struct {
             fn f(ctx: ?*anyopaque) callconv(.c) void {
                 const live: *Live = @ptrCast(@alignCast(ctx.?));
                 const w = live.window orelse return;
-                if (!(w.isVisible() and w.isFocused())) toggle(live);
+                if (!(w.isVisible() and w.isFocused() and !panel.isHiding())) toggle(live);
                 live.o.active = false;
                 live.s.openSettings();
                 w.redraw();

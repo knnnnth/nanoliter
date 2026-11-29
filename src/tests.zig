@@ -108,20 +108,31 @@ test "the panel finds, moves, answers and hands off" {
     try std.testing.expectEqualStrings("/Applications/System Settings.app", probe.opened[0..probe.opened_len]);
     try std.testing.expect(probe.hidden);
     try std.testing.expectEqual(@as(u16, 1), ix.launches.items[ix.find("System Settings").?]);
+    // Positive action clears the query so the next open starts blank.
+    try std.testing.expectEqualStrings("", s.query.text());
+    s.reveal();
+    t.settle(1);
+    try std.testing.expectEqualStrings("", s.query.text());
+    try std.testing.expect(t.hasText("Suggestions"));
 
     // ⌘2 opens the second row at once: Safari, under System Settings,
-    // which was just opened.
-    press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "s" } });
+    // which was just opened, and clears the query.
+    press(&t, &.{.{ .insert = "s" }});
     try std.testing.expect(t.hasText(results.mod ++ "2"));
     try std.testing.expect(t.shortcut(.{ .key = '2', .cmd = true }));
     try std.testing.expectEqualStrings("/Applications/Safari.app", probe.opened[0..probe.opened_len]);
+    try std.testing.expectEqualStrings("", s.query.text());
 
-    // Math: answered, and Return copies it.
-    press(&t, &.{ .{ .command = .select_all }, .{ .command = .delete_backward }, .{ .insert = "2^10 * 3" } });
+    // Math: answered, Return copies it (keeping card visible), and next reveal clears it.
+    press(&t, &.{.{ .insert = "2^10 * 3" }});
     try std.testing.expect(t.hasText("3,072"));
     try std.testing.expect(t.hasText("Result · 0xC00"));
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqualStrings("3072", t.clipboard.items);
+    try std.testing.expectEqualStrings("2^10 * 3", s.query.text());
+    s.reveal();
+    t.settle(1);
+    try std.testing.expectEqualStrings("", s.query.text());
 
     // Anything else: Search Files under Use "<text>" with… on macOS;
     // zero web, AI, or browser fallback rows.
@@ -330,13 +341,14 @@ test "settings opens from ⌘,, from typing, and from the gear" {
     try std.testing.expect(!s.settings_ui.open);
     try std.testing.expect(t.hasText("Safari"));
 
-    // Typing "settings" lists the row; Return opens it.
+    // Typing "settings" lists the row; Return opens it and clears the query.
     press(&t, &.{.{ .insert = "settings" }});
     try std.testing.expect(t.hasText("Nanoliter Settings"));
     try std.testing.expectEqual(results.Kind.settings, s.res.rows[0].kind);
     press(&t, &.{.{ .command = .insert_newline }});
     t.settle(1);
     try std.testing.expect(s.settings_ui.open);
+    try std.testing.expectEqualStrings("", s.query.text());
 
     // → picks the next shortcut and tells the host.
     try std.testing.expect(t.shortcut(.{ .key = ui.Shortcut.right }));
@@ -409,6 +421,10 @@ test "currency conversion shows ECB rates and copies the amount" {
     try std.testing.expect(t.containsText("ECB") and t.containsText("2026-11-05"));
     press(&t, &.{.{ .command = .insert_newline }});
     try std.testing.expectEqualStrings("89.09", t.clipboard.items);
+    // Copying a currency amount clears the field on next reveal.
+    s.reveal();
+    t.settle(1);
+    try std.testing.expectEqualStrings("", s.query.text());
 
     // Offline / failed: honest empty, never a fabricated rate.
     s.fx_cache = .{};

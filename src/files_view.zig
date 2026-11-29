@@ -102,8 +102,15 @@ pub fn fileSearchInPanel(s: *Nanolight, c: *ui.Context, p: Palette) void {
         return s.settings_ui.inPanel(c, s, p);
     }
     if (c.shortcut(.{ .key = S.escape })) {
-        s.closeFileSearch();
-        return s.drawRoot(c, p, false);
+        if (s.query.text().len > 0) {
+            s.query.clear();
+            s.fs_built = std.hash.Wyhash.hash(0, "");
+            s.file_search.onQueryChanged("", s.now_ms);
+            s.query.focus();
+        } else {
+            s.closeFileSearch();
+            return s.drawRoot(c, p, false);
+        }
     }
     if (c.shortcut(.{ .key = S.down }) or c.shortcut(.{ .key = 'n', .ctrl = true })) {
         s.file_search.moveSelection(1);
@@ -206,6 +213,6 @@ fn fileSearchFooter(s: *Nanolight, c: *ui.Context, p: Palette) void {
         ui.kbd(c, "↩");
         ui.div(c).w(1).h(14).bg(p.hair).end();
     }
-    ui.text(c, "Back", .{ .size = 12, .color = p.sub.alpha(0.8) });
+    ui.text(c, if (s.query.text().len > 0) "Clear" else "Back", .{ .size = 12, .color = p.sub.alpha(0.8) });
     ui.kbd(c, "esc");
 }
