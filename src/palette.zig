@@ -8,7 +8,17 @@ pub const Palette = struct { text: ui.Color, sub: ui.Color, hair: ui.Color, sel:
 
 const pc = @import("builtin").os.tag != .macos;
 
-/// The panel's tint, chosen in Settings (`nanolight.theme`).
+/// Preference key for the panel's tint (`nanoliter.theme`).
+pub const theme_key = "nanoliter.theme";
+
+/// Loads the panel's tint from preferences (`system` when unset or invalid).
+pub fn loadTheme(kv: nanoui.kv.Store, gpa: @import("std").mem.Allocator) Theme {
+    const v = kv.get(gpa, theme_key) catch null orelse return .system;
+    defer gpa.free(v);
+    return @import("std").meta.stringToEnum(Theme, v) orelse .system;
+}
+
+/// The panel's tint, chosen in Settings (`nanoliter.theme`).
 pub const Theme = enum {
     system,
     ocean,
@@ -179,4 +189,15 @@ test "off the Mac a theme names only an icon nanoui can draw" {
         const entry = try std.fmt.bufPrint(&buf, ".name = \"{s}\"", .{th.glyphOn(false)});
         try std.testing.expect(std.mem.indexOf(u8, table, entry) != null);
     }
+}
+
+test "theme preference uses nanoliter.theme and ignores nanolight.theme" {
+    const std = @import("std");
+    var mem: nanoui.kv.Memory = .{ .gpa = std.testing.allocator };
+    defer mem.deinit();
+    const store = mem.store();
+    try store.set("nanolight.theme", "amber");
+    try std.testing.expectEqual(Theme.system, loadTheme(store, std.testing.allocator));
+    try store.set(theme_key, "amber");
+    try std.testing.expectEqual(Theme.amber, loadTheme(store, std.testing.allocator));
 }

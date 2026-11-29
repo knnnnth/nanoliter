@@ -127,7 +127,7 @@ pub const Onboard = struct {
             panel.appIcon(c, 56);
             const t = ui.div(c).column().gap(4);
             defer t.end();
-            ui.text(c, "Welcome to Nanolight", .{ .size = 22, .weight = .semibold, .color = p.text, .tracking = -0.3 });
+            ui.text(c, "Welcome to Nanoliter", .{ .size = 22, .weight = .semibold, .color = p.text, .tracking = -0.3 });
             ui.text(c, "Apps, math, Grok and X — one keystroke away.", .{ .size = 13.5, .color = p.sub });
         }
         ui.div(c).wFull().h(1).bg(p.hair).end();
@@ -297,7 +297,7 @@ pub const Onboard = struct {
         }
         const h = o.hooks orelse return;
         const f = h.login orelse return;
-        if (ui.toggle(c, "Open Nanolight when you log in", &o.login)) o.login = f(h.ctx, o.login);
+        if (ui.toggle(c, "Open Nanoliter when you log in", &o.login)) o.login = f(h.ctx, o.login);
     }
 
     fn footer(o: *Onboard, c: *ui.Context, p: Palette) void {

@@ -472,7 +472,7 @@ test "Nanolight offers smooth Install browse flow and fits Settings within max_h
     // Settings renders Install browse button cleanly and Quit Nanolight stays inside panel bounds.
     s.openSettings();
     t.settle(1);
-    const quit = t.findText("Quit Nanolight").?;
+    const quit = t.findText("Quit Nanoliter").?;
     try std.testing.expect(quit.y + quit.h <= settings_view.height);
     try std.testing.expect(settings_view.height <= view.max_height);
 
@@ -490,7 +490,7 @@ test "Nanolight offers smooth Install browse flow and fits Settings within max_h
         try std.testing.expect(!s.browse_on);
         try std.testing.expectEqual(@as(usize, 1), probe.use_browse_calls);
         try std.testing.expectEqual(@as(?bool, false), probe.last_use_browse);
-        const quit2 = t.findText("Quit Nanolight").?;
+        const quit2 = t.findText("Quit Nanoliter").?;
         try std.testing.expect(quit2.y + quit2.h <= settings_view.height);
     }
 }

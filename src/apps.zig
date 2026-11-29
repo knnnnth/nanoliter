@@ -254,7 +254,7 @@ pub const Index = struct {
     }
 };
 
-const store_key = "nanolight.launches";
+const store_key = "nanoliter.launches";
 
 fn resolveLaunchKey(ix: *const Index, key: []const u8) ?u32 {
     if (ix.findPath(key)) |i| return i;
@@ -409,4 +409,25 @@ test "launch counts follow the app path when the display name changes" {
     ix.launches.items[i] = 0;
     ix.load(mem.store());
     try t.expectEqual(@as(u16, 2), ix.launches.items[i]);
+}
+
+test "launch counts use nanoliter.launches and ignore nanolight.launches" {
+    const t = std.testing;
+    var ix: Index = .init(t.allocator);
+    defer ix.deinit();
+    try ix.add("Safari", "/Applications/Safari.app");
+    const i = ix.findPath("/Applications/Safari.app").?;
+    var mem: nanoui.kv.Memory = .{ .gpa = t.allocator };
+    defer mem.deinit();
+    const store = mem.store();
+    try store.set("nanolight.launches", "/Applications/Safari.app\t9\n");
+    ix.load(store);
+    try t.expectEqual(@as(u16, 0), ix.launches.items[i]);
+
+    ix.opened(i, null);
+    ix.save(store);
+    try t.expect(store.has("nanoliter.launches"));
+    ix.launches.items[i] = 0;
+    ix.load(store);
+    try t.expectEqual(@as(u16, 1), ix.launches.items[i]);
 }

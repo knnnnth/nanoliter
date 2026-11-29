@@ -97,7 +97,7 @@ test "the panel finds, moves, answers and hands off" {
     try std.testing.expect(t.hasText("Suggestions"));
     try std.testing.expect(t.hasText("Safari"));
     // After an automatic update, the footer says so in place of the name.
-    try std.testing.expect(t.hasText("Nanolight · 5 apps"));
+    try std.testing.expect(t.hasText("Nanoliter · 5 apps"));
     s.note = "Updated to 0.1.3";
     t.settle(1);
     try std.testing.expect(t.hasText("Updated to 0.1.3 · 5 apps"));
@@ -325,7 +325,7 @@ test "the welcome: a key, pressed for real, then a first search" {
     try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = 480, .dark = true });
     defer t.deinit();
     t.settle(1);
-    try std.testing.expect(t.hasText("Welcome to Nanolight"));
+    try std.testing.expect(t.hasText("Welcome to Nanoliter"));
     // Who holds ⌘Space, by name; going on anyway is said as such.
     try std.testing.expect(t.hasText("macOS gives ⌘ Space to Spotlight first."));
     try std.testing.expect(t.hasText("Use ⌘ Space anyway"));
@@ -472,7 +472,7 @@ test "settings opens from ⌘,, from typing, and from the gear" {
     try t.clickText("Settings");
     t.settle(1);
     try std.testing.expect(s.settings_ui.open);
-    try std.testing.expect(t.hasText("Open Nanolight with"));
+    try std.testing.expect(t.hasText("Open Nanoliter with"));
     _ = t.shortcut(.{ .key = ui.Shortcut.escape });
     try std.testing.expect(!s.settings_ui.open);
 
@@ -492,7 +492,7 @@ test "settings opens from ⌘,, from typing, and from the gear" {
 
     // Typing "settings" lists the row; Return opens it.
     press(&t, &.{.{ .insert = "settings" }});
-    try std.testing.expect(t.hasText("Nanolight Settings"));
+    try std.testing.expect(t.hasText("Nanoliter Settings"));
     try std.testing.expectEqual(results.Kind.settings, s.res.rows[0].kind);
     press(&t, &.{.{ .command = .insert_newline }});
     t.settle(1);

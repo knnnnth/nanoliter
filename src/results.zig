@@ -54,7 +54,7 @@ pub const Kind = enum {
             .browse_bang => "Search",
             .ask_browse => "Agent",
             .install_browse => "Browser",
-            .settings => "Nanolight",
+            .settings => "Nanoliter",
             .pane => "System Settings",
             .ask_grok, .ask_claude, .search_x, .search_web, .suggest => "Web",
         };
@@ -87,7 +87,7 @@ pub const Kind = enum {
             .app => if (suggested) "Suggestions" else "Applications",
             .file => "Files",
             .browse_tab, .browse_bookmark, .browse_bang, .install_browse => "browse",
-            .settings => "Nanolight",
+            .settings => "Nanoliter",
             .pane => "System Settings",
             .search_web, .suggest => "Google",
             .ask_browse, .ask_grok, .ask_claude, .search_x => "Ask & Search",
@@ -244,7 +244,7 @@ pub const Results = struct {
     /// "settings" and "preferences", the words people type for this.
     fn isSettings(query: []const u8) bool {
         if (std.ascii.eqlIgnoreCase(query, "settings") or std.ascii.eqlIgnoreCase(query, "preferences")) return true;
-        const keys = [_][]const u8{ "设置", "偏好设置", "系统设置", "nanolight 设置" };
+        const keys = [_][]const u8{ "设置", "偏好设置", "系统设置", "nanoliter 设置" };
         const q = std.mem.trim(u8, query, " ");
         for (keys) |k| if (std.mem.eql(u8, q, k)) return true;
         return false;

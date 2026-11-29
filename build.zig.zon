@@ -1,7 +1,7 @@
 .{
-    .name = .nanolight,
+    .name = .nanoliter,
     .version = "0.1.0",
-    .fingerprint = 0xe1facf60a4c2480c,
+    .fingerprint = 0xa357093182bf05c1,
     .minimum_zig_version = "0.17.0",
     .dependencies = .{
         .nanoui = .{

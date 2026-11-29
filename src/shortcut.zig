@@ -199,8 +199,8 @@ const ns_ctrl: u64 = 1 << 18;
 const ns_opt: u64 = 1 << 19;
 const ns_cmd: u64 = 1 << 20;
 const ns_mods: u64 = ns_shift | ns_ctrl | ns_opt | ns_cmd;
-const store_key = "nanolight.hotkey";
-const onboarded_key = "nanolight.onboarded";
+const store_key = "nanoliter.hotkey";
+const onboarded_key = "nanoliter.onboarded";
 
 pub fn load(store: nanoui.kv.Store, gpa: std.mem.Allocator) Choice {
     const v = (store.get(gpa, store_key) catch null) orelse return .cmd_space;
@@ -554,4 +554,22 @@ test "a shortcut turned off is read, whatever else its entry lacks" {
     var buf: [4]SystemKey = undefined;
     const found = withDefaults(readTable(table, &buf), &buf);
     try std.testing.expect(clash(.cmd_space, found, &.{}).clear());
+}
+
+test "hotkey and onboarding preferences use nanoliter.* and ignore nanolight.*" {
+    const t = std.testing;
+    var mem: nanoui.kv.Memory = .{ .gpa = t.allocator };
+    defer mem.deinit();
+    const store = mem.store();
+    try store.set("nanolight.hotkey", "⌥ Space");
+    try store.set("nanolight.onboarded", "1");
+    try t.expectEqual(Choice.cmd_space, load(store, t.allocator));
+    try t.expect(!onboarded(store));
+
+    save(store, .opt_space);
+    setOnboarded(store);
+    try t.expectEqual(Choice.opt_space, load(store, t.allocator));
+    try t.expect(onboarded(store));
+    try t.expect(store.has("nanoliter.hotkey"));
+    try t.expect(store.has("nanoliter.onboarded"));
 }

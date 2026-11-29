@@ -5,7 +5,8 @@ const shortcut = @import("shortcut.zig");
 const account = @import("account.zig");
 const browse = @import("browse.zig");
 const SettingsHost = @import("settings_host.zig").SettingsHost;
-const Theme = @import("palette.zig").Theme;
+const palette = @import("palette.zig");
+const Theme = palette.Theme;
 pub var box: SettingsHost = .{
     .ctx = undefined,
     .choice = choice,
@@ -55,7 +56,7 @@ fn searchesOut(ctx: *anyopaque, on: bool) void {
 }
 
 /// The panel's tint: a `Theme`'s name ("system" when unset).
-const theme_key = "nanolight.theme";
+const theme_key = palette.theme_key;
 
 fn theme(ctx: *anyopaque, t: Theme) void {
     const live = l(ctx);
@@ -69,18 +70,11 @@ fn theme(ctx: *anyopaque, t: Theme) void {
 
 /// What Settings keeps on this machine alone, at launch.
 pub fn load(s: *@import("view.zig").Nanolight, kv: nanoui.kv.Store, gpa: @import("std").mem.Allocator) void {
-    s.theme = loadTheme(kv, gpa);
+    s.theme = palette.loadTheme(kv, gpa);
     s.claude_on = @import("settings_view.zig").loadClaude(kv, gpa);
     const ub = kv.get(gpa, browse.enabled_key) catch null;
     defer if (ub) |v| gpa.free(v);
     s.browse_on = browse.isEnabled(ub);
-}
-
-/// The theme kept on this Mac, at launch.
-fn loadTheme(kv: nanoui.kv.Store, gpa: @import("std").mem.Allocator) Theme {
-    const v = kv.get(gpa, theme_key) catch null orelse return .system;
-    defer gpa.free(v);
-    return @import("std").meta.stringToEnum(Theme, v) orelse .system;
 }
 
 fn menuBar(ctx: *anyopaque, set: ?bool) bool {

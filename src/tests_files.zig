@@ -320,3 +320,11 @@ test "home-relative file parents survive multiple rows and native text layout" {
         tester.frame();
     }
 }
+
+test "file preference keys are scoped under nanoliter.*" {
+    const t = std.testing;
+    const files = @import("files.zig");
+    try t.expectEqualStrings("nanoliter.files", files.enabled_key);
+    try t.expectEqualStrings("nanoliter.files.locations", files.locations_key);
+    try t.expectEqualStrings("nanoliter.files.exclusions", files.exclusions_key);
+}

@@ -1,9 +1,10 @@
-//! One Nanolight at a time. Opening its own row from the panel would ask
-//! macOS to open Nanolight.app, and once the bundle on disk has been
-//! replaced (an update, a reinstall) macOS takes it for another app and
+//! One Nanoliter at a time. Opening its own row from the panel would ask
+//! macOS to open Nanoliter.app, and once the bundle on disk has been
+//! replaced (a manual reinstall) macOS takes it for another app and
 //! starts a second copy: a second menu bar icon, a second hot key. So the
-//! panel recognises itself (`isSelf`), and a copy that starts while others
-//! run quits them (`quitOthers`): the newest launch is the newest code.
+//! panel recognises itself (`isSelf`) via `NSBundle.mainBundle.bundleIdentifier`
+//! (`com.knnnnth.nanoliter`), and a copy that starts while others run quits
+//! them (`quitOthers`): the newest launch is the newest code.
 const std = @import("std");
 const nanoui = @import("nanoui");
 const objc = nanoui.objc;
@@ -51,7 +52,8 @@ pub fn send(_: @import("single.zig").Command) bool {
     return false;
 }
 
-test "an app that isn't Nanolight isn't taken for it" {
+test "other apps and Nanolight bundles are never taken for Nanoliter" {
     try std.testing.expect(!isSelf("/System/Applications/Calculator.app"));
+    try std.testing.expect(!isSelf("/Applications/Nanolight.app"));
     try std.testing.expect(!isSelf("/nowhere/Nothing.app"));
 }

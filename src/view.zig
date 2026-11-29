@@ -49,7 +49,7 @@ pub const icon_png = @embedFile("icon-256.png");
 
 /// The app's icon, `size` points square.
 pub fn appIcon(c: *ui.Context, size: f32) void {
-    _ = ui.image(c, .{ .key = "nanolight-icon", .bytes = icon_png, .max_width = size, .max_height = size, .radius = 0, .scale = 2 });
+    _ = ui.image(c, .{ .key = "nanoliter-icon", .bytes = icon_png, .max_width = size, .max_height = size, .radius = 0, .scale = 2 });
 }
 pub const header_h = 58;
 const row_h = 40;
@@ -102,7 +102,7 @@ pub const Nanolight = struct {
     searches_out: bool = false,
     /// Claude's row is listed, under Grok's (`nanolight.claude`).
     claude_on: bool = false,
-    /// The panel's tint, chosen in Settings (`nanolight.theme`).
+    /// The panel's tint, chosen in Settings (`nanoliter.theme`).
     theme: Theme = .system,
     /// Each showing gets a new one: the panel comes in again.
     shown: u32 = 0,
@@ -521,7 +521,7 @@ pub const Nanolight = struct {
                 ui.text(c, "Signed macOS browser · Codegraff built in", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
             .settings => {
-                ui.text(c, "Nanolight Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
+                ui.text(c, "Nanoliter Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
                 ui.text(c, "Shortcut, sync, updates", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
             .suggest => {
@@ -627,7 +627,7 @@ pub const Nanolight = struct {
         const bar = ui.div(c).row().wFull().h(footer_h).px(16).gap(8).itemsCenter();
         defer bar.end();
         appIcon(c, 16);
-        ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.8) }, "{s} · {d} apps", .{ if (s.note.len > 0) s.note else "Nanolight", s.index.apps.items.len });
+        ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.8) }, "{s} · {d} apps", .{ if (s.note.len > 0) s.note else "Nanoliter", s.index.apps.items.len });
         ui.spacer(c);
         {
             ui.key(c, "settings-gear");

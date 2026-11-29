@@ -36,7 +36,7 @@ const suggest_key = "nanolight.suggest";
 /// "1": Return opens searches in the browser (issue #10).
 const searches_out_key = "nanolight.searches_out";
 /// "0": no menu bar icon (issue #8).
-const menu_bar_key = "nanolight.menu_bar";
+const menu_bar_key = "nanoliter.menu_bar";
 
 pub fn applyChoice(ctx: *anyopaque, choice: shortcut.Choice) void {
     Live.apply(ctx, choice);
@@ -379,9 +379,9 @@ pub const Live = struct {
         const ready = if (l.updater) |u| u.ready() else null;
         const label = if (ready) |v| std.fmt.bufPrint(&l.update_label, "Restart to Update to {s}", .{v}) catch "Restart to Update" else "Check for Updates";
         const acc = l.accountItems();
-        t.setMenu("Nanolight", &.{
+        t.setMenu("Nanoliter", &.{
             .{ .label = "Settings…", .accelerator = "Cmd+,", .click = .of(l, Live.menuSettings) },
-            .{ .label = "Open Nanolight", .click = .of(l, Live.menuShow) },
+            .{ .label = "Open Nanoliter", .click = .of(l, Live.menuShow) },
             .{ .label = "Welcome…", .click = .of(l, Live.welcome) },
             .{ .label = "Google Suggestions", .kind = .checkbox, .checked = l.s.suggest_on, .click = .of(l, Live.toggleSuggest) },
             .separator,
@@ -389,7 +389,7 @@ pub const Live = struct {
             acc[1],
             .separator,
             .{ .label = label, .disabled = l.updater == null, .click = .of(l, Live.updateNow) },
-            .{ .label = "Quit Nanolight", .role = .quit },
+            .{ .label = "Quit Nanoliter", .role = .quit },
         }) catch {};
     }
 
@@ -464,7 +464,7 @@ pub const Live = struct {
     fn useKey(l: *Live, choice: shortcut.Choice) void {
         l.choice = choice;
         hotkey.register(choice, .{ .ctx = l, .func = toggle }) catch |e|
-            std.log.warn("nanolight: {f} can't be registered ({s}); open it from the menu bar", .{ choice, @errorName(e) });
+            std.log.warn("nanoliter: {f} can't be registered ({s}); open it from the menu bar", .{ choice, @errorName(e) });
     }
 
     /// Settings records a key: until it has one, keys pressed go to it,
@@ -638,7 +638,7 @@ pub fn main(init: std.process.Init) !void {
         if (std.mem.eql(u8, arg, "--version")) {
             var out: [64]u8 = undefined;
             var w = std.Io.File.stdout().writer(init.io, &out);
-            try w.interface.print("nanolight {s}\n", .{version});
+            try w.interface.print("nanoliter {s}\n", .{version});
             return w.interface.flush();
         }
         if (std.mem.eql(u8, arg, "--toggle")) {
@@ -649,7 +649,7 @@ pub fn main(init: std.process.Init) !void {
     // Linux: GTK 3, where a window can be put somewhere (GTK 4 lets only
     // the compositor place one), unless the user asked for another.
     if (builtin.os.tag == .linux and std.c.getenv("NANOUI_GTK") == null) _ = setenv("NANOUI_GTK", "3", 0);
-    const app = try nanoui.App.create(init, .{ .name = "Nanolight", .quit_on_last_window_closed = false });
+    const app = try nanoui.App.create(init, .{ .name = "Nanoliter", .quit_on_last_window_closed = false });
     defer app.destroy();
     var index: Index = .init(init.gpa);
     defer index.deinit();
@@ -689,7 +689,7 @@ pub fn main(init: std.process.Init) !void {
     // The rows first, so a snapshot is as tall as the panel.
     s.rebuild();
     var options: nanoui.WindowOptions = .{
-        .title = "Nanolight",
+        .title = "Nanoliter",
         .resizable = false,
         .visible = false,
         .on_key = .{ .ctx = &live, .func = Live.keyChanged },
@@ -704,7 +704,7 @@ pub fn main(init: std.process.Init) !void {
     defer rc.deinit(&live);
     rc.rescan(&live);
     // The newest launch is the one that stays; it hears `--toggle` (single.zig).
-    if (single.claim(.{ .ctx = &live, .func = Live.command }) > 0) std.log.info("nanolight: asked an older copy to quit", .{});
+    if (single.claim(.{ .ctx = &live, .func = Live.command }) > 0) std.log.info("nanoliter: asked an older copy to quit", .{});
     panel.setup(app, live.window.?, &s, if (o.active) o.height() else s.height());
     live.useKey(live.choice);
     live.through = .{ .window = live.window, .height = &s.last_h };
@@ -712,7 +712,7 @@ pub fn main(init: std.process.Init) !void {
     o.hooks = live.hooks();
     // The first run: the welcome, in the panel.
     if (!shortcut.onboarded(kv)) o.start(live.choice);
-    if (mac) live.tray = try app.newTray(.{ .symbol = s.theme.glyph(), .tooltip = "Nanolight" });
+    if (mac) live.tray = try app.newTray(.{ .symbol = s.theme.glyph(), .tooltip = "Nanoliter" });
     // The menu bar icon, unless Settings took it away.
     if (kv.get(init.gpa, menu_bar_key) catch null) |v| {
         defer init.gpa.free(v);

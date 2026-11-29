@@ -102,7 +102,7 @@ test "Settings hides the menu bar icon and sends searches out (issues #8, #10)" 
     t.settle(1);
     try std.testing.expect(prefs.menu_bar_on and !s.searches_out and !prefs.searches_out.?);
     // The rows fit: the last one is inside Settings, Settings in the window.
-    const quit = t.findText("Quit Nanolight").?;
+    const quit = t.findText("Quit Nanoliter").?;
     try std.testing.expect(quit.y + quit.h <= settings_view.height);
     try std.testing.expect(settings_view.height <= view.max_height);
 }
@@ -350,7 +350,7 @@ test "Ask Claude is off until Settings turns it on, and stays as it was left" {
     try t.clickText("Ask Claude");
     t.settle(1);
     // The switch and everything under it fit Settings, on every platform.
-    const quit = t.findText("Quit Nanolight").?;
+    const quit = t.findText("Quit Nanoliter").?;
     try std.testing.expect(quit.y + quit.h <= settings_view.height);
     try std.testing.expect(settings_view.height <= view.max_height);
     try std.testing.expect(s.claude_on and settings_view.loadClaude(mem.store(), gpa));
