@@ -475,21 +475,25 @@ pub const Ranked = struct {
 const apps = @import("apps.zig");
 const App = apps.App;
 const Index = apps.Index;
+const learn = @import("learn.zig");
 
 /// The best `out.len` of `names` for `query`, best first, with `boost`
-/// (how often each was opened) added to its score.
+/// (points for how much and how lately each was opened: apps.zig `boost`)
+/// added to its score.
 pub fn rank(query: []const u8, names: []const []const u8, boost: []const u16, out: []Ranked) usize {
     return rankNames(query, names, &.{}, boost, out);
 }
 
 /// Like `rank`, with optional `pinyin` per name (same length as `names`).
 pub fn rankNames(query: []const u8, names: []const []const u8, pinyin: []const []const u8, boost: []const u16, out: []Ranked) usize {
-    return rankListed(query, names, pinyin, null, boost, out);
+    return rankListed(query, names, pinyin, null, boost, null, out);
 }
 
-/// Ranks apps using each entry's display name and optional pinyin key.
+/// Ranks apps using each entry's display name and optional pinyin key,
+/// the one last opened for what is typed lifted (learn.zig `Picks`).
 pub fn rankApps(query: []const u8, ix: *const Index, boost: []const u16, out: []Ranked) usize {
-    return rankListed(query, ix.names.items, &.{}, ix.apps.items, boost, out);
+    const pick = ix.picks.lookup(std.mem.trim(u8, query, " "));
+    return rankListed(query, ix.names.items, &.{}, ix.apps.items, boost, pick, out);
 }
 
 fn rankListed(
@@ -498,25 +502,24 @@ fn rankListed(
     pinyin: []const []const u8,
     apps_list: ?[]const App,
     boost: []const u16,
+    pick: ?u32,
     out: []Ranked,
 ) usize {
     const q: Query = .init(query);
+    // The pick goes up to just under any other entry named exactly what is
+    // typed, never past it. Looked for only when there is a pick.
+    var ceiling: i32 = std.math.maxInt(i32);
+    if (pick) |p| for (names, 0..) |name, i| {
+        if (i == p or name.len != q.text.len or !std.ascii.eqlIgnoreCase(name, q.text)) continue;
+        const e = entry(q, query, name, pinyin, apps_list, boost, i) orelse continue;
+        ceiling = @min(ceiling, e.score - 1);
+    };
     var n: usize = 0;
     for (names, 0..) |name, i| {
-        var m = scoreQuery(q, name);
-        const py = if (apps_list) |list| list[i].pinyin else if (i < pinyin.len) pinyin[i] else "";
-        if (py.len > 0) {
-            // As typed, untrimmed: pinyin is ASCII.
-            if (scoreAscii(query, py, true)) |mp| {
-                var via = mp;
-                via.score -= 70;
-                via.n = 0;
-                if (m == null or via.score > m.?.score) m = via;
-            }
-        }
-        const hit = m orelse continue;
-        var scored = hit;
-        if (i < boost.len) scored.score += @min(@as(i32, boost[i]) * 25, 250);
+        var scored = entry(q, query, name, pinyin, apps_list, boost, i) orelse continue;
+        if (pick) |p| if (p == i) {
+            scored.score = @max(scored.score, @min(scored.score + learn.learned, ceiling));
+        };
         const r: Ranked = .{ .index = @intCast(i), .match = scored };
         if (n < out.len) {
             out[n] = r;
@@ -531,6 +534,24 @@ fn rankListed(
     }
     std.sort.pdq(Ranked, out[0..n], {}, Ranked.before);
     return n;
+}
+
+/// Entry `i`'s match, by its name or its pinyin, its `boost` added.
+inline fn entry(q: Query, query: []const u8, name: []const u8, pinyin: []const []const u8, apps_list: ?[]const App, boost: []const u16, i: usize) ?Match {
+    var m = scoreQuery(q, name);
+    const py = if (apps_list) |list| list[i].pinyin else if (i < pinyin.len) pinyin[i] else "";
+    if (py.len > 0) {
+        // As typed, untrimmed: pinyin is ASCII.
+        if (scoreAscii(query, py, true)) |mp| {
+            var via = mp;
+            via.score -= 70;
+            via.n = 0;
+            if (m == null or via.score > m.?.score) m = via;
+        }
+    }
+    var hit = m orelse return null;
+    if (i < boost.len) hit.score += boost[i];
+    return hit;
 }
 
 test "the tiers rank as they should" {
@@ -604,8 +625,8 @@ test "rank keeps the best, best first, and opening often lifts a name" {
     try std.testing.expectEqual(@as(usize, 3), n);
     try std.testing.expectEqual(@as(u32, 1), out[0].index);
     try std.testing.expectEqual(@as(u32, 3), out[2].index);
-    // The helper, opened once, climbs past Notes.
-    const n2 = rank("no", &names, &.{ 1, 0, 0, 0 }, &out);
+    // The helper, opened once (25 points), climbs past Notes.
+    const n2 = rank("no", &names, &.{ 25, 0, 0, 0 }, &out);
     try std.testing.expectEqual(@as(usize, 3), n2);
     try std.testing.expectEqual(@as(u32, 0), out[0].index);
     // Only as many as there's room for: the worst one is the one dropped.

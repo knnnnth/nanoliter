@@ -9,6 +9,7 @@ const view = @import("view.zig");
 
 test {
     _ = @import("search.zig");
+    _ = @import("learn.zig");
     _ = @import("calc.zig");
     _ = @import("currency.zig");
     _ = @import("units.zig");
@@ -30,6 +31,7 @@ test {
     _ = @import("tests_motion.zig");
     _ = @import("tests_units.zig");
     _ = @import("tests_carry.zig");
+    _ = @import("tests_learn.zig");
     switch (@import("builtin").os.tag) {
         .macos => {
             _ = @import("single_mac.zig");

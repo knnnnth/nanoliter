@@ -124,10 +124,18 @@ pub fn buildApps(gpa: std.mem.Allocator, ix: *apps.Index, want: usize) !void {
             try ix.apps.append(gpa, .{ .name = name, .path = "/Applications/x.app", .folder = "Applications", .pinyin = py });
             try ix.names.append(gpa, name);
             try ix.launches.append(gpa, @intCast((n * 7) % 5));
+            try ix.warm.append(gpa, 0);
+            try ix.boost.append(gpa, 0);
             n += 1;
         }
     }
+    // The counts as kept before recency, carried over (apps.zig `settle`):
+    // they lift as they did.
+    _ = ix.settle(bench_now);
 }
+
+/// A fixed "now" (unix seconds), so runs compare.
+pub const bench_now: i64 = 1_800_000_000;
 
 var sink: usize = 0;
 
@@ -155,7 +163,7 @@ fn time(io: std.Io, ctx: anytype, comptime f: fn (@TypeOf(ctx)) usize) [2]f64 {
 const AppCase = struct { q: []const u8, ix: *const apps.Index };
 fn runApps(c: AppCase) usize {
     var out: [6]search.Ranked = undefined;
-    const n = search.rankApps(c.q, c.ix, c.ix.launches.items, &out);
+    const n = search.rankApps(c.q, c.ix, c.ix.boost.items, &out);
     var h: usize = n;
     for (out[0..n]) |r| h +%= r.index +% @as(usize, @bitCast(@as(isize, r.match.score)));
     return h;
@@ -170,14 +178,18 @@ pub fn main(init: std.process.Init) !void {
         var ix = apps.Index.init(gpa);
         defer ix.deinit();
         try buildApps(gpa, &ix, size);
-        for (app_queries) |c| {
-            const r = time(io, AppCase{ .q = c[1], .ix = &ix }, runApps);
+        for (app_queries) |c| try benchApp(io, &ix, c[0], c[1]);
+        // A full table of picks (learn.zig), the second row picked for the
+        // text typed: the lookup, the look for an entry named exactly that
+        // ("TV"), the lift.
+        var buf: [16]u8 = undefined;
+        for (0..60) |k| ix.picks.teach(gpa, try std.fmt.bufPrint(&buf, "zz{d}", .{k}), "/p", @intCast(k));
+        const picked = [_][]const u8{ "saf", "code", "tv" };
+        for (picked) |q| {
             var out: [6]search.Ranked = undefined;
-            const n = search.rankApps(c[1], &ix, ix.launches.items, &out);
-            var label_buf: [64]u8 = undefined;
-            const label = try std.fmt.bufPrint(&label_buf, "apps {d}: {s} \"{s}\"", .{ ix.names.items.len, c[0], c[1] });
-            std.debug.print("{s:<34} {d:>12.0} {d:>12.0}  {s}\n", .{ label, r[0], r[1], if (n > 0) ix.names.items[out[0].index] else "-" });
+            if (search.rankApps(q, &ix, ix.boost.items, &out) > 1) ix.picks.teach(gpa, q, "/Applications/x.app", out[1].index);
         }
+        for (picked) |q| try benchApp(io, &ix, "2nd picked", q);
     }
     // The file rows' 4 KB inline paths, at their worst for one tier: 256
     // paths each better than the last (every one shifts the rows), then the
@@ -185,6 +197,15 @@ pub fn main(init: std.process.Init) !void {
     const r = time(io, @as(u8, 0), runFileRows);
     std.debug.print("{s:<34} {d:>12.0} {d:>12.0}\n", .{ "files: 256 adds + replace", r[0], r[1] });
     std.mem.doNotOptimizeAway(sink);
+}
+
+fn benchApp(io: std.Io, ix: *const apps.Index, what: []const u8, q: []const u8) !void {
+    const r = time(io, AppCase{ .q = q, .ix = ix }, runApps);
+    var out: [6]search.Ranked = undefined;
+    const n = search.rankApps(q, ix, ix.boost.items, &out);
+    var label_buf: [64]u8 = undefined;
+    const label = try std.fmt.bufPrint(&label_buf, "apps {d}: {s} \"{s}\"", .{ ix.names.items.len, what, q });
+    std.debug.print("{s:<34} {d:>12.0} {d:>12.0}  {s}\n", .{ label, r[0], r[1], if (n > 0) ix.names.items[out[0].index] else "-" });
 }
 
 const files = @import("files.zig");

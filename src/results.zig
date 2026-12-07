@@ -111,7 +111,7 @@ pub const Results = struct {
     /// Path completion (`/` or `~`), and the explicit Search Files handoff,
     /// or `suggestions` when the query is empty.
     pub fn build(r: *Results, query_in: []const u8, ix: *const Index, suggestions: []const u32, found: *const files.List) void {
-        const boost = ix.launches.items;
+        const boost = ix.boost.items;
         r.n = 0;
         r.use_head_len = 0;
         r.from = "";

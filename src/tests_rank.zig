@@ -138,17 +138,22 @@ test "app ranking matches the ranking before its speedups" {
         defer ix.deinit();
         try bench.buildApps(std.testing.allocator, &ix, size);
         const qs = try generate(a, size, ix.names.items, 300);
-        for (qs) |q| {
+        // The counts as they were ranked before, against the lift they
+        // carry over as (learn.zig `seed`, at the moment they're carried);
+        // then a fresh install's, none opened.
+        const none = try a.alloc(u16, ix.names.items.len);
+        @memset(none, 0);
+        for ([_][2][]const u16{ .{ ix.launches.items, ix.boost.items }, .{ none, none } }) |b| for (qs) |q| {
             var old: [6]Ranked = undefined;
             var new: [6]search.Ranked = undefined;
-            const no = rankApps(q, &ix, ix.launches.items, &old);
-            const nn = search.rankApps(q, &ix, ix.launches.items, &new);
+            const no = rankApps(q, &ix, b[0], &old);
+            const nn = search.rankApps(q, &ix, b[1], &new);
             try std.testing.expectEqual(no, nn);
             for (old[0..no], new[0..nn]) |o, n| {
                 try std.testing.expectEqual(o.index, n.index);
                 try std.testing.expect(matchEq(o.match, n.match));
             }
-        }
+        };
     }
 }
 

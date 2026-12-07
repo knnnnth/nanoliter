@@ -1,8 +1,9 @@
 //! The apps Nanoliter finds: on the Mac every `.app` in the usual folders
 //! (and one folder down, for Utilities and suites), named without `.app`;
 //! on Linux the desktop entries (apps_linux.zig), on Windows the Start
-//! menu's shortcuts (apps_win.zig). Sorted and without duplicates. How often each was opened is kept in the
-//! app's defaults and lifts it in the ranking. Icons are asked of the
+//! menu's shortcuts (apps_win.zig). Sorted and without duplicates. How often
+//! and how lately each was opened, and what was typed to open it, are kept
+//! in the app's defaults and lift it in the ranking (learn.zig). Icons are asked of the
 //! system only for the rows on screen, and kept, a rescan keeping those of
 //! the apps still there. What a scan looked at is kept with it (`Seen`):
 //! the panel, opening, scans again only when that changed.
@@ -11,6 +12,7 @@ const builtin = @import("builtin");
 const nanoui = @import("nanoui");
 const mac = builtin.os.tag == .macos;
 const objc = nanoui.objc;
+const learn = @import("learn.zig");
 
 pub const App = struct {
     name: []const u8,
@@ -122,8 +124,14 @@ pub const Index = struct {
     apps: std.ArrayList(App) = .empty,
     /// The names alone, for `search.rank`.
     names: std.ArrayList([]const u8) = .empty,
-    /// Times each was opened.
+    /// Times each was opened (saturating).
     launches: std.ArrayList(u16) = .empty,
+    /// How much and how lately each was opened (learn.zig `warm`; 0: never).
+    warm: std.ArrayList(i64) = .empty,
+    /// The points that lifts each by in a ranking, as of the last `age`.
+    boost: std.ArrayList(u16) = .empty,
+    /// What was typed to open which (learn.zig `Picks`).
+    picks: learn.Picks = .{},
     icons: std.AutoHashMapUnmanaged(u32, ?Icon) = .empty,
     /// Listed with an empty query before anything was opened.
     starters: []const []const u8 = default_starters,
@@ -140,6 +148,9 @@ pub const Index = struct {
         ix.apps.deinit(ix.gpa);
         ix.names.deinit(ix.gpa);
         ix.launches.deinit(ix.gpa);
+        ix.warm.deinit(ix.gpa);
+        ix.boost.deinit(ix.gpa);
+        ix.picks.deinit(ix.gpa);
         ix.seen.deinit(ix.gpa);
         ix.arena.deinit();
     }
@@ -203,6 +214,8 @@ pub const Index = struct {
         try ix.apps.append(ix.gpa, .{ .name = try a.dupe(u8, name), .path = p, .folder = try a.dupe(u8, folder) });
         try ix.names.append(ix.gpa, ix.apps.items[ix.apps.items.len - 1].name);
         try ix.launches.append(ix.gpa, 0);
+        try ix.warm.append(ix.gpa, 0);
+        try ix.boost.append(ix.gpa, 0);
     }
 
     /// Finds the apps on this machine; `home` adds ~/Applications.
@@ -308,23 +321,21 @@ pub const Index = struct {
         return null;
     }
 
-    /// Up to `out.len` apps for an empty query: the most opened, else a
-    /// few every Mac has.
+    /// Up to `out.len` apps for an empty query: the most used lately (by
+    /// `warm`, which keeps its order as time passes: no clock), two as warm
+    /// (counts carried over past the cap) by their counts; else a few
+    /// every Mac has.
     pub fn suggestions(ix: *const Index, out: []u32) usize {
         var n: usize = 0;
-        // Most opened first: a few passes from the highest count down.
-        var best: u16 = std.math.maxInt(u16);
-        while (n < out.len) {
-            var next: u16 = 0;
-            for (ix.launches.items) |l| if (l < best and l > next) {
-                next = l;
-            };
-            if (next == 0) break;
-            for (ix.launches.items, 0..) |l, i| if (l == next and n < out.len) {
-                out[n] = @intCast(i);
-                n += 1;
-            };
-            best = next;
+        for (ix.warm.items, 0..) |w, i| {
+            if (w <= 0) continue;
+            // Into its place among the few kept, best first.
+            var at = n;
+            while (at > 0 and ix.warmer(@intCast(i), out[at - 1])) at -= 1;
+            if (at == out.len) continue;
+            if (n < out.len) n += 1;
+            std.mem.copyBackwards(u32, out[at + 1 .. n], out[at .. n - 1]);
+            out[at] = @intCast(i);
         }
         for (ix.starters) |s| {
             if (n == out.len) break;
@@ -337,34 +348,111 @@ pub const Index = struct {
         return n;
     }
 
-    /// Counts an opening, and keeps the counts in `store`.
-    pub fn opened(ix: *Index, i: u32, store: ?nanoui.kv.Store) void {
-        ix.launches.items[i] +|= 1;
-        if (store) |kv| ix.save(kv);
+    fn warmer(ix: *const Index, a: u32, b: u32) bool {
+        const wa = ix.warm.items[a];
+        const wb = ix.warm.items[b];
+        if (wa != wb) return wa > wb;
+        return ix.launches.items[a] > ix.launches.items[b];
     }
 
-    /// Keeps every count in `kv` (as `opened` does, and a sync after it).
+    /// Counts an opening, and keeps the counts in `store`.
+    pub fn opened(ix: *Index, i: u32, store: ?nanoui.kv.Store) void {
+        ix.openedAt(i, "", store, wallNow());
+    }
+
+    /// Counts an opening from its row, `typed` in the field: that text
+    /// lifts it next time (learn.zig `Picks`).
+    pub fn picked(ix: *Index, i: u32, typed: []const u8, store: ?nanoui.kv.Store) void {
+        ix.openedAt(i, typed, store, wallNow());
+    }
+
+    /// `opened` or `picked` at `when` (unix seconds).
+    pub fn openedAt(ix: *Index, i: u32, typed: []const u8, store: ?nanoui.kv.Store, when: i64) void {
+        ix.launches.items[i] +|= 1;
+        ix.warm.items[i] = learn.open(ix.warm.items[i], when);
+        ix.age(when);
+        var buf: [learn.Picks.key_max]u8 = undefined;
+        const teach = learn.Picks.key(typed, &buf) != null;
+        if (teach) ix.picks.teach(ix.gpa, typed, ix.apps.items[i].path, i);
+        const kv = store orelse return;
+        ix.save(kv);
+        if (teach) ix.savePicks(kv);
+    }
+
+    /// Each one's lift as of `when`: as the panel opens, and after anything
+    /// changes it. Not per key: a ranking reads `boost` as it is.
+    pub fn age(ix: *Index, when: i64) void {
+        for (ix.warm.items, ix.boost.items) |w, *b| b.* = learn.boost(w, when);
+    }
+
+    /// `age` by this machine's clock.
+    pub fn ageNow(ix: *Index) void {
+        ix.age(wallNow());
+    }
+
+    /// Counts with no `warm` (kept before recency) start one, fading from
+    /// `when`; then `age`. True if any started.
+    pub fn settle(ix: *Index, when: i64) bool {
+        var any = false;
+        for (ix.launches.items, ix.warm.items) |c, *w| if (c > 0 and w.* <= 0) {
+            w.* = learn.seed(c, when);
+            any = true;
+        };
+        ix.age(when);
+        return any;
+    }
+
+    /// Keeps every count in `kv` (as `opened` does):
+    /// the counts as they always were, the `warm`s beside them.
     pub fn save(ix: *Index, kv: nanoui.kv.Store) void {
         var aw: std.Io.Writer.Allocating = .init(ix.gpa);
         defer aw.deinit();
         for (ix.apps.items, ix.launches.items) |a, l| if (l > 0) aw.writer.print("{s}\t{d}\n", .{ a.path, l }) catch return;
         kv.set(store_key, aw.written()) catch {};
+        aw.clearRetainingCapacity();
+        for (ix.apps.items, ix.warm.items) |a, w| if (w > 0) aw.writer.print("{s}\t{d}\n", .{ a.path, w }) catch return;
+        kv.set(warm_key, aw.written()) catch {};
     }
 
-    /// The counts `opened` kept. Keys are app paths; older rows used
-    /// display names and are still read once.
+    fn savePicks(ix: *Index, kv: nanoui.kv.Store) void {
+        var aw: std.Io.Writer.Allocating = .init(ix.gpa);
+        defer aw.deinit();
+        ix.picks.write(&aw.writer) catch return;
+        kv.set(picks_key, aw.written()) catch {};
+    }
+
+    /// What `opened` kept. Keys are app paths; older rows used display
+    /// names and are still read once.
     pub fn load(ix: *Index, store: nanoui.kv.Store) void {
-        const v = (store.get(ix.gpa, store_key) catch null) orelse return;
-        defer ix.gpa.free(v);
-        var lines = std.mem.splitScalar(u8, v, '\n');
-        while (lines.next()) |line| {
-            if (line.len == 0) continue;
-            const tab = std.mem.indexOfScalar(u8, line, '\t') orelse continue;
-            const key = line[0..tab];
-            const count = std.fmt.parseInt(u16, line[tab + 1 ..], 10) catch 0;
-            const i = resolveLaunchKey(ix, key) orelse continue;
-            ix.launches.items[i] = count;
+        ix.loadAt(store, wallNow());
+    }
+
+    /// `load` at `when`. Counts kept before recency (no `warm` beside them)
+    /// start fading now, and that start is kept at once, or every launch
+    /// would start them again.
+    pub fn loadAt(ix: *Index, store: nanoui.kv.Store, when: i64) void {
+        if (store.get(ix.gpa, store_key) catch null) |v| {
+            defer ix.gpa.free(v);
+            var lines = std.mem.splitScalar(u8, v, '\n');
+            while (lines.next()) |line| {
+                const kept = parseLine(ix, line) orelse continue;
+                ix.launches.items[kept.i] = std.fmt.parseInt(u16, kept.value, 10) catch 0;
+            }
         }
+        if (store.get(ix.gpa, warm_key) catch null) |v| {
+            defer ix.gpa.free(v);
+            var lines = std.mem.splitScalar(u8, v, '\n');
+            while (lines.next()) |line| {
+                const kept = parseLine(ix, line) orelse continue;
+                ix.warm.items[kept.i] = learn.clamp(std.fmt.parseInt(i64, kept.value, 10) catch 0, when);
+            }
+        }
+        if (store.get(ix.gpa, picks_key) catch null) |v| {
+            defer ix.gpa.free(v);
+            ix.picks.read(ix.gpa, v);
+        }
+        ix.picks.resolve(@as(*const Index, ix), findPath);
+        if (ix.settle(when)) ix.save(store);
     }
 
     /// The app's icon as PNG, made the first time it is asked for.
@@ -382,6 +470,26 @@ pub const Index = struct {
 };
 
 const store_key = "nanoliter.launches";
+/// "path\twarm" lines (learn.zig) beside the counts.
+const warm_key = "nanoliter.recent";
+/// "typed\tpath" lines (learn.zig `Picks`).
+const picks_key = "nanoliter.picks";
+
+/// A kept "key\tvalue" line: whose (an app's path, or an older row's
+/// display name) and its value.
+fn parseLine(ix: *const Index, line: []const u8) ?struct { i: u32, value: []const u8 } {
+    const tab = std.mem.indexOfScalar(u8, line, '\t') orelse return null;
+    const i = resolveLaunchKey(ix, line[0..tab]) orelse return null;
+    return .{ .i = i, .value = line[tab + 1 ..] };
+}
+
+/// Unix seconds by this machine's clock, what `warm` counts in on every
+/// Mac alike. Read as the panel opens and as something is opened, never
+/// per key or per entry.
+pub fn wallNow() i64 {
+    const ns = std.Io.Timestamp.now(std.Io.Threaded.global_single_threaded.io(), .real).nanoseconds;
+    return @intCast(@divFloor(ns, std.time.ns_per_s));
+}
 
 fn resolveLaunchKey(ix: *const Index, key: []const u8) ?u32 {
     if (ix.findPath(key)) |i| return i;
