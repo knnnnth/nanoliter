@@ -11,6 +11,8 @@ test {
     _ = @import("search.zig");
     _ = @import("calc.zig");
     _ = @import("currency.zig");
+    _ = @import("units.zig");
+    _ = @import("carry.zig");
     _ = @import("results.zig");
     _ = @import("file_search.zig");
     _ = @import("promo_camera.zig");
@@ -26,6 +28,8 @@ test {
     _ = @import("tests_panel.zig");
     _ = @import("tests_rank.zig");
     _ = @import("tests_motion.zig");
+    _ = @import("tests_units.zig");
+    _ = @import("tests_carry.zig");
     switch (@import("builtin").os.tag) {
         .macos => {
             _ = @import("single_mac.zig");
@@ -53,6 +57,9 @@ pub const Probe = struct {
     opened_len: usize = 0,
     hidden: bool = false,
 
+    pub fn host(p: *Probe) view.Host {
+        return .{ .ctx = p, .open = open, .hide = hide };
+    }
     fn open(ctx: *anyopaque, target: []const u8) void {
         const p: *Probe = @ptrCast(@alignCast(ctx));
         @memcpy(p.opened[0..target.len], target);

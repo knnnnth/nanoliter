@@ -1,7 +1,8 @@
 //! Math typed into the bar, answered as it's typed: + - * / % ^, × and ÷,
-//! parentheses, pi and e, and sqrt, sin, cos, tan, ln, log, abs. A query
-//! counts as math only with an operator or a function in it, so "42" or
-//! "e" alone stay searches.
+//! parentheses, pi and e, and sqrt, sin, cos, tan, ln, log, abs, and
+//! percentages as people say them: "20% of 50", "50 + 10%", "200 * 15%".
+//! A query counts as math only with an operator or a function in it, so
+//! "42", "e" or "10%" alone stay searches.
 const std = @import("std");
 
 pub const Error = error{ Syntax, Domain };
@@ -11,6 +12,9 @@ const Parser = struct {
     i: usize = 0,
     /// An operator or a function was seen: this is math, not a name.
     math: bool = false,
+    /// The term just read was a percentage alone ("10%"), so + and - take
+    /// that share of what's before them: 50 + 10% is 55.
+    lone_pct: bool = false,
 
     fn skip(p: *Parser) void {
         while (p.i < p.s.len and p.s[p.i] == ' ') p.i += 1;
@@ -40,32 +44,72 @@ const Parser = struct {
         while (true) {
             if (p.op('+', "")) {
                 p.math = true;
-                v += try p.term();
+                const t = try p.term();
+                v += if (p.lone_pct) v * t else t;
             } else if (p.op('-', "−")) {
                 p.math = true;
-                v -= try p.term();
+                const t = try p.term();
+                v -= if (p.lone_pct) v * t else t;
             } else return v;
         }
     }
 
     fn term(p: *Parser) Error!f64 {
-        var v = try p.power();
+        var v = try p.factor();
+        var lone = p.lone_pct;
         while (true) {
             if (p.op('*', "×")) {
                 p.math = true;
-                v *= try p.power();
+                v *= try p.factor();
             } else if (p.op('/', "÷")) {
                 p.math = true;
-                const d = try p.power();
+                const d = try p.factor();
                 if (d == 0) return error.Domain;
                 v /= d;
             } else if (p.op('%', "")) {
                 p.math = true;
-                const d = try p.power();
+                const d = try p.factor();
                 if (d == 0) return error.Domain;
                 v = @rem(v, d);
-            } else return v;
+            } else if (lone and p.keyword("of")) {
+                // "of" only follows a percentage: "20% of 50", never "3 of 4".
+                p.math = true;
+                v *= try p.factor();
+            } else {
+                p.lone_pct = lone;
+                return v;
+            }
+            lone = false;
         }
+    }
+
+    /// A power, or a percentage of one: "15%" is 0.15. A % with an operand
+    /// after it is the remainder ("7 % 3"), which `term` reads.
+    fn factor(p: *Parser) Error!f64 {
+        const v = try p.power();
+        p.lone_pct = false;
+        p.skip();
+        if (p.i < p.s.len and p.s[p.i] == '%') {
+            var j = p.i + 1;
+            while (j < p.s.len and p.s[j] == ' ') j += 1;
+            const rest = p.s[j..];
+            const operand = rest.len > 0 and (std.ascii.isDigit(rest[0]) or rest[0] == '.' or rest[0] == '(' or
+                (std.ascii.isAlphabetic(rest[0]) and !startsWord(rest, "of")));
+            if (!operand) {
+                p.i += 1;
+                p.lone_pct = true;
+                return v / 100;
+            }
+        }
+        return v;
+    }
+
+    /// `w` as a whole word next, taken if so.
+    fn keyword(p: *Parser, comptime w: []const u8) bool {
+        p.skip();
+        if (!startsWord(p.s[p.i..], w)) return false;
+        p.i += w.len;
+        return true;
     }
 
     /// Right-associative: 2^3^2 is 2^9.
@@ -136,14 +180,36 @@ const Parser = struct {
 
 const Func = enum { sqrt, sin, cos, tan, ln, log, abs };
 
+fn startsWord(s: []const u8, w: []const u8) bool {
+    return s.len >= w.len and std.ascii.eqlIgnoreCase(s[0..w.len], w) and
+        (s.len == w.len or !std.ascii.isAlphanumeric(s[w.len]));
+}
+
 /// The value of `query` if it is math, or null if it isn't math at all.
 /// Math that can't be computed (1/0, a dangling operator) is null too.
 pub fn eval(query: []const u8) ?f64 {
-    const s = std.mem.trim(u8, query, " =");
+    var s = std.mem.trim(u8, query, " =?");
+    // "what is 20% of 50": the math after the question.
+    for ([_][]const u8{ "what is ", "what's ", "whats " }) |ask| {
+        if (s.len > ask.len and std.ascii.startsWithIgnoreCase(s, ask)) {
+            s = std.mem.trimStart(u8, s[ask.len..], " ");
+            break;
+        }
+    }
+    return run(s, true);
+}
+
+/// `s` as plain arithmetic, math or a bare number alike ("12", "(2+3)"):
+/// an amount for units.zig.
+pub fn value(s: []const u8) ?f64 {
+    return run(std.mem.trim(u8, s, " "), false);
+}
+
+fn run(s: []const u8, want_math: bool) ?f64 {
     if (s.len == 0) return null;
     var p: Parser = .{ .s = s };
     const v = p.expr() catch return null;
-    if (p.peek() != 0 or !p.math) return null;
+    if (p.peek() != 0 or (want_math and !p.math)) return null;
     if (std.math.isNan(v) or std.math.isInf(v)) return null;
     return v;
 }
@@ -198,6 +264,40 @@ test "math is answered, names are not" {
     try t.expectEqual(@as(?f64, null), eval("1/0"));
     try t.expectEqual(@as(?f64, null), eval("2 +"));
     try t.expectEqual(@as(?f64, null), eval("sqrt(-1)"));
+}
+
+test "percentages read as they're said" {
+    const t = std.testing;
+    try t.expectEqual(@as(?f64, 10), eval("20% of 50"));
+    try t.expectEqual(@as(?f64, 10), eval("20 % OF 50"));
+    try t.expectEqual(@as(?f64, 10), eval("What is 20% of 50?"));
+    try t.expectEqual(@as(?f64, 55), eval("50 + 10%"));
+    try t.expectEqual(@as(?f64, 45), eval("50 - 10%"));
+    try t.expectEqual(@as(?f64, 30), eval("200 * 15%"));
+    try t.expectEqual(@as(?f64, 30), eval("15% * 200"));
+    try t.expectEqual(@as(?f64, 400), eval("60 / 15%"));
+    try t.expectEqual(@as(?f64, 110), eval("(50 + 50) + 10%"));
+    try t.expectEqual(@as(?f64, 5.1), eval("10% + 5"));
+    // A percentage of a percentage, added.
+    try t.expectApproxEqAbs(@as(f64, 1.05), eval("1 + 50% of 10%").?, 1e-12);
+    // Still a remainder when an operand follows the %.
+    try t.expectEqual(@as(?f64, 1), eval("7 % 3"));
+    try t.expectEqual(@as(?f64, 1), eval("7%3"));
+    try t.expectEqual(@as(?f64, 1), eval("10 % (3)"));
+    // A percentage alone, or "of" without one, is no math.
+    try t.expectEqual(@as(?f64, null), eval("10%"));
+    try t.expectEqual(@as(?f64, null), eval("100 %"));
+    try t.expectEqual(@as(?f64, null), eval("3 of 4"));
+    try t.expectEqual(@as(?f64, null), eval("20% of"));
+    try t.expectEqual(@as(?f64, null), eval("20% off"));
+    try t.expectEqual(@as(?f64, null), eval("what is"));
+    try t.expectEqual(@as(?f64, null), eval("what is love"));
+    try t.expectEqual(@as(?f64, null), eval("what is 42"));
+    // An amount, math or not.
+    try t.expectEqual(@as(?f64, 12), value("12"));
+    try t.expectEqual(@as(?f64, 5), value(" (2+3) "));
+    try t.expectEqual(@as(?f64, null), value("km"));
+    try t.expectEqual(@as(?f64, null), value(""));
 }
 
 test "values read as people write them" {
