@@ -23,6 +23,7 @@ const panel = if (mac) @import("panel_mac.zig") else @import("panel_pc.zig");
 const single = @import("single.zig");
 const ClickThrough = if (mac) @import("clickthrough.zig").ClickThrough else @import("pc_stubs.zig").ClickThrough;
 const Recorder = if (mac) @import("recorder.zig").Recorder else @import("pc_stubs.zig").Recorder;
+const font = @import("font.zig");
 /// "0": no menu bar icon (issue #8).
 const menu_bar_key = "nanoliter.menu_bar";
 
@@ -402,6 +403,14 @@ const AskRates = struct {
 const version = @import("build_options").version;
 extern "c" fn setenv(name: [*:0]const u8, value: [*:0]const u8, overwrite: c_int) c_int;
 
+/// The window's view: the panel, in Nanosans and light or dark as the
+/// system is now (nanoui's own pick of the system's theme has no font).
+/// A window that names its theme (Linux's theme.json) keeps it.
+fn windowView(s: *Nanolight, c: *nanoui.ui.Context) void {
+    c.theme_chosen = font.system();
+    s.view(c);
+}
+
 pub fn main(init: std.process.Init) !void {
     // `nanoliter --toggle`: the running copy's panel (Wayland's shortcut);
     // `--version`: print the version and exit.
@@ -453,9 +462,10 @@ pub fn main(init: std.process.Init) !void {
         .resizable = false,
         .visible = false,
         .on_key = .{ .ctx = &live, .func = Live.keyChanged },
-        .content = .{ .view = .init(&s, Nanolight.view) },
+        .content = .{ .view = .init(&s, windowView) },
     };
     panel.adjust(&options, app.flags.hidden, s.height());
+    font.register();
     live.window = try app.newWindow(options);
     if (app.flags.hidden) return app.run();
     // The newest launch is the one that stays; it hears `--toggle` (single.zig).

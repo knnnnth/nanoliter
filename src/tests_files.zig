@@ -1,5 +1,6 @@
 //! Path completion and File search regression coverage.
 const std = @import("std");
+const font = @import("font.zig");
 const ui = @import("nanoui").ui;
 const Index = @import("apps.zig").Index;
 const view = @import("view.zig");
@@ -429,7 +430,7 @@ test "end-to-end Root search -> Search Files -> File search panel acceptance che
     };
     s.reveal();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.dark_theme) });
     defer t.deinit();
     t.settle(1);
 

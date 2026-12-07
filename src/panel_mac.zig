@@ -51,6 +51,7 @@ pub fn setup(app: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, h: f32) vo
     w.title_bar = .default;
     objc.msg(void, w.nswindow, "setHasShadow:", .{objc.NO});
     glass = backdrop(w, s.theme.radius(), h);
+    watchAppearance(app, w);
     if (w.surface) |surface| {
         surface.after_frame = afterFrame;
         // Pinyin's candidates over the panel, not behind it (#39).
@@ -206,6 +207,35 @@ fn afterFrame(_: ?*anyopaque, s: *nanoui.Surface) bool {
         }
     }
     return sync_present;
+}
+
+/// Not while hidden: a showing draws everything anyway.
+fn requestFrame(w: *nanoui.Window) void {
+    if (w.isVisible()) if (w.surface) |surface| surface.requestFrame();
+}
+
+/// The window the system's light or dark mode redraws.
+var themed_window: ?*nanoui.Window = null;
+
+/// The view picks the window's theme (main.zig's `windowView`, for the
+/// font), so nanoui sets the window's appearance to it and AppKit stops
+/// telling the window of the system's: the app's appearance (KVO) says
+/// when the system's changes. A shown panel redraws; a hidden one waits,
+/// drawing nothing, and is drawn as it is now when it shows.
+fn watchAppearance(app: *nanoui.App, w: *nanoui.Window) void {
+    themed_window = w;
+    const pool = objc.Pool.push();
+    defer pool.pop();
+    const cls = objc.defineClass(.{
+        .name = "NanoliterAppearanceWatch",
+        .methods = &.{.{ .name = "observeValueForKeyPath:ofObject:change:context:", .imp = &appearanceChanged, .types = "v@:@@@^v" }},
+    });
+    const watcher = objc.msg(objc.Object, cls, "new", .{});
+    objc.msg(void, app.nsapp, "addObserver:forKeyPath:options:context:", .{ watcher, objc.nsString("effectiveAppearance"), @as(objc.NSUInteger, 0), @as(?*anyopaque, null) });
+}
+
+fn appearanceChanged(_: objc.Object, _: objc.SEL, _: objc.Object, _: objc.Object, _: ?objc.Object, _: ?*anyopaque) callconv(.c) void {
+    if (themed_window) |w| requestFrame(w);
 }
 
 /// Whether the panel has the keys.

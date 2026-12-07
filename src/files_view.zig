@@ -1,5 +1,6 @@
 //! Path completion rows in Root search and the explicit File search screen.
 const std = @import("std");
+const font = @import("font.zig");
 const ui = @import("nanoui").ui;
 const files = @import("files.zig");
 const search = @import("search.zig");
@@ -186,9 +187,9 @@ pub fn fileSearchBody(s: *Nanolight, c: *ui.Context, p: Palette, body_h: f32) vo
                 ui.spacer(c);
                 if (i == fs.sel) {
                     ui.text(c, "Open", .{ .size = 12, .weight = .medium, .color = p.sub });
-                    ui.kbd(c, "↩");
+                    font.kbd(c, "↩");
                 } else {
-                    ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.5), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
+                    font.keysf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.5), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
                 }
             }
         } else if (fs.statusLine()) |line| {
@@ -210,9 +211,9 @@ fn fileSearchFooter(s: *Nanolight, c: *ui.Context, p: Palette) void {
     ui.spacer(c);
     if (s.file_search.results.n > 0) {
         ui.text(c, "Open", .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
-        ui.kbd(c, "↩");
+        font.kbd(c, "↩");
         ui.div(c).w(1).h(14).bg(p.hair).end();
     }
     ui.text(c, if (s.query.text().len > 0) "Clear" else "Back", .{ .size = 12, .color = p.sub.alpha(0.8) });
-    ui.kbd(c, "esc");
+    font.kbd(c, "esc");
 }

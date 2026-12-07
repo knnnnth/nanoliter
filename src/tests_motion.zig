@@ -3,6 +3,7 @@
 //! lands in the frame that asked for it; and a notice held on screen draws
 //! no frames while it is held.
 const std = @import("std");
+const font = @import("font.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Index = @import("apps.zig").Index;
@@ -25,7 +26,7 @@ const Panel = struct {
         p.s = .{ .index = &p.ix };
         p.s.host = .{ .ctx = &p.probe, .open = noopOpen, .hide = noop };
         p.s.reveal();
-        try p.t.init(gpa, .init(&p.s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+        try p.t.init(gpa, .init(&p.s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.dark_theme) });
         p.t.ctx.reduce_motion = reduce;
         p.t.settle(1);
     }

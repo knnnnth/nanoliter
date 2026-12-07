@@ -8,6 +8,7 @@
 //!      whether it opens at login.
 //! Esc skips at any step and it stays skipped; the menu bar icon replays it.
 const std = @import("std");
+const font = @import("font.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const motion = ui.motion;
@@ -149,7 +150,7 @@ pub const Onboard = struct {
                     .bg(if (on) p.sel else p.tile.alpha(0.5)).border(if (on) p.text.alpha(0.35) else p.rim);
                 defer b.end();
                 if (b.clicked()) o.choice = ch;
-                ui.text(c, c.print("{f}", .{ch}), .{ .size = 14, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
+                font.keys(c, c.print("{f}", .{ch}), .{ .size = 14, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
             }
         }
         o.status(c, p);
@@ -170,15 +171,15 @@ pub const Onboard = struct {
         const line = ui.div(c).row().gap(8).itemsCenter();
         if (cl.clear()) {
             ui.icon(c, "checkmark.circle.fill", .{ .size = 14, .color = ok });
-            ui.textf(c, .{ .size = 13, .weight = .medium, .color = p.text }, "{s} is free on this {s}.", .{ keys, results.machine });
+            font.keysf(c, .{ .size = 13, .weight = .medium, .color = p.text }, "{s} is free on this {s}.", .{ keys, results.machine });
             line.end();
             return;
         }
         ui.icon(c, "exclamationmark.triangle.fill", .{ .size = 13, .color = warn });
         if (cl.system) |who| {
-            ui.textf(c, .{ .size = 13, .weight = .medium, .color = p.text }, if (mac) "macOS gives {s} to {s} first." else "{s} is held by {s}.", .{ keys, who });
+            font.keysf(c, .{ .size = 13, .weight = .medium, .color = p.text }, if (mac) "macOS gives {s} to {s} first." else "{s} is held by {s}.", .{ keys, who });
         } else {
-            ui.textf(c, .{ .size = 13, .weight = .medium, .color = p.text }, "{s} {s} running and may answer {s} too.", .{ list(c, cl.launchers), if (cl.launchers.len == 1) "is" else "are", keys });
+            font.keysf(c, .{ .size = 13, .weight = .medium, .color = p.text }, "{s} {s} running and may answer {s} too.", .{ list(c, cl.launchers), if (cl.launchers.len == 1) "is" else "are", keys });
         }
         line.end();
         // A PC has no one place to free a key: another one is the fix.
@@ -235,7 +236,7 @@ pub const Onboard = struct {
         {
             const t = ui.div(c).column().gap(6).itemsCenter();
             defer t.end();
-            ui.textf(c, .{ .size = 20, .weight = .semibold, .color = p.text, .tracking = -0.2 }, "Press {f} now", .{o.choice});
+            font.keysf(c, .{ .size = 20, .weight = .semibold, .color = p.text, .tracking = -0.2 }, "Press {f} now", .{o.choice});
             ui.text(c, "It closes. Press it again and it comes back, from any app.", .{ .size = 13.5, .color = p.sub });
         }
         const ticks = ui.div(c).row().gap(10);
@@ -249,7 +250,7 @@ pub const Onboard = struct {
         const d = ui.div(c).w(w).h(64).center().rounded(14).bg(p.tile.mix(p.text.alpha(0.22), t)).border(p.rim.mix(p.text.alpha(0.45), t))
             .shadow(.{ .color = .{ .a = 0.18 * (1 - t) }, .blur = 0, .y = 3 }).offset(0, 2 * t);
         defer d.end();
-        ui.text(c, str, .{ .size = if (str.len > 3) 18 else 26, .weight = .medium, .color = p.text });
+        font.keys(c, str, .{ .size = if (str.len > 3) 18 else 26, .weight = .medium, .color = p.text });
     }
 
     fn tick(c: *ui.Context, p: Palette, str: []const u8, on: bool) void {
@@ -270,7 +271,7 @@ pub const Onboard = struct {
             const top = ui.div(c).column().wFull().px(28).pt(26).pb(16).gap(4);
             defer top.end();
             ui.text(c, "You're set.", .{ .size = 22, .weight = .semibold, .color = p.text, .tracking = -0.3 });
-            ui.textf(c, .{ .size = 13.5, .color = p.sub }, "{f} opens it anywhere. Start with one of these:", .{o.choice});
+            font.keysf(c, .{ .size = 13.5, .color = p.sub }, "{f} opens it anywhere. Start with one of these:", .{o.choice});
         }
         {
             const rows = ui.div(c).column().wFull().px(16).gap(2);
@@ -287,7 +288,7 @@ pub const Onboard = struct {
                 ui.textf(c, .{ .size = 13.5, .weight = .medium, .color = p.text, .mono = true }, "{s}", .{e.q});
                 ui.text(c, e.what, .{ .size = 12, .color = p.sub.alpha(0.8) });
                 ui.spacer(c);
-                ui.textf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.55), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
+                font.keysf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.55), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
             }
         }
         const home = ui.div(c).column().wFull().px(28).pt(16).gap(12);
@@ -298,7 +299,7 @@ pub const Onboard = struct {
             const tile = ui.div(c).size(26, 22).rounded(6).bg(p.tile).center();
             ui.icon(c, s.theme.glyph(), .{ .size = 12, .weight = .semibold, .color = p.text });
             tile.end();
-            ui.text(c, if (mac) "Settings are on ⌘, and the gear. It also lives in your menu bar." else "Settings are on Ctrl+, and the gear at the bottom of the panel.", .{ .size = 12.5, .color = p.sub });
+            font.keys(c, if (mac) "Settings are on ⌘, and the gear. It also lives in your menu bar." else "Settings are on Ctrl+, and the gear at the bottom of the panel.", .{ .size = 12.5, .color = p.sub });
         }
         const h = o.hooks orelse return;
         const f = h.login orelse return;
@@ -323,12 +324,12 @@ pub const Onboard = struct {
             .done => "Start searching",
         };
         if (action.len > 0) {
-            ui.text(c, action, .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
-            ui.kbd(c, "↩");
+            font.keys(c, action, .{ .size = 12, .weight = .medium, .color = p.text.alpha(0.85) });
+            font.kbd(c, "↩");
             ui.div(c).w(1).h(14).bg(p.hair).end();
         }
         ui.text(c, if (o.step == .done) "Close" else "Skip", .{ .size = 12, .color = p.sub.alpha(0.8) });
-        ui.kbd(c, "esc");
+        font.kbd(c, "esc");
     }
 
     fn next(o: *Onboard, c: *ui.Context, step: Step) void {

@@ -1,5 +1,6 @@
 //! Panel first-frame stability, Settings controls, System Settings panes, and scrolling.
 const std = @import("std");
+const font = @import("font.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const Index = @import("apps.zig").Index;
@@ -19,7 +20,7 @@ fn firstAndSettled(fades: bool) ![2]ui.Rect {
     defer s.query.deinit();
     s.reveal();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width + 2 * view.shadow_margin, .height = view.max_height, .dark = true });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width + 2 * view.shadow_margin, .height = view.max_height, .theme = font.themed(.dark_theme) });
     defer t.deinit();
     t.frame();
     const first = t.findText(placeholder) orelse return error.NoField;
@@ -51,7 +52,7 @@ test "Settings hides the menu bar icon and stays inside the window (issue #8)" {
     s.host = prefs.host();
     s.openSettings();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.dark_theme) });
     defer t.deinit();
     t.settle(1);
     try t.clickText("Show in Menu Bar");
@@ -77,7 +78,7 @@ test "Settings' header picks the panel's theme, and keeps it" {
     s.host = prefs.host();
     s.openSettings();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.dark_theme) });
     defer t.deinit();
     t.settle(1);
     try std.testing.expect(t.findText("System") != null);
@@ -117,7 +118,7 @@ test "System Settings' panes open from the panel, which stays in its window (#12
     s.host = prefs.host();
     s.reveal();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .dark = true });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.dark_theme) });
     defer t.deinit();
     t.settle(1);
     tests.press(&t, &.{.{ .insert = "login items" }});
@@ -165,7 +166,7 @@ test "the panel keeps one height, and a long list shows whole rows" {
     }.f;
     s.reveal();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.max_height, .theme = font.themed(.light) });
     defer t.deinit();
     t.settle(1);
     try std.testing.expectEqual(view.rows_height, s.last_h);
@@ -214,7 +215,7 @@ test "a frame shows the state it was built for: nothing is on its way" {
     s.host = prefs.host();
     s.reveal();
     var t: ui.Tester = undefined;
-    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.rows_height, .scale = 1 });
+    try t.init(gpa, .init(&s, view.Nanolight.view), .{ .width = view.width, .height = view.rows_height, .scale = 1, .theme = font.themed(.light) });
     defer t.deinit();
     t.settle(1);
     longList(&t);

@@ -5,6 +5,7 @@
 //! chip). Without a host (tests, the film) it still draws, and changes
 //! nothing the app keeps.
 const std = @import("std");
+const font = @import("font.zig");
 const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const panel = @import("view.zig");
@@ -136,7 +137,7 @@ pub const Settings = struct {
                 .bg(if (on) p.sel else p.tile.alpha(0.5)).border(if (on) p.text.alpha(0.35) else p.rim);
             defer b.end();
             if (b.clicked()) s.pick(n, ch);
-            ui.text(c, c.print("{f}", .{ch}), .{ .size = 13.5, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
+            font.keys(c, c.print("{f}", .{ch}), .{ .size = 13.5, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
         }
         // One's own: the key recorded, or a press away (on the Mac, where
         // Carbon takes any key; a PC keeps to the four).
@@ -148,8 +149,8 @@ pub const Settings = struct {
         defer b.end();
         if (b.clicked()) s.record(n, !s.recording);
         const text = if (s.refused) "Add ⌘, ⌥ or ⌃" else if (s.recording) "Type a shortcut" else if (s.custom) |k| c.print("{f}", .{k}) else "Record…";
-        ui.text(c, text, .{ .size = 13.5, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
-        if (s.recording) ui.kbd(c, "esc");
+        font.keys(c, text, .{ .size = 13.5, .weight = if (on) .semibold else .medium, .color = if (on) p.text else p.sub });
+        if (s.recording) font.kbd(c, "esc");
     }
 
     /// Starts or stops waiting for a key of one's own.
@@ -232,7 +233,7 @@ pub const Settings = struct {
         if (d.clicked()) s.activate(n, kind);
         ui.text(c, text, .{ .size = 13.5, .weight = .medium, .color = p.text });
         ui.spacer(c);
-        if (on) ui.kbd(c, "↩");
+        if (on) font.kbd(c, "↩");
     }
 
     fn foot(c: *ui.Context, p: Palette) void {
@@ -240,7 +241,7 @@ pub const Settings = struct {
         const bar = ui.div(c).row().wFull().h(panel.footer_h).px(16).gap(8).itemsCenter();
         defer bar.end();
         ui.text(c, "Back", .{ .size = 12, .color = p.sub.alpha(0.8) });
-        ui.kbd(c, "esc");
+        font.kbd(c, "esc");
     }
 
     fn keys(s: *Settings, c: *ui.Context, n: *panel.Nanolight, rows: []const RowKind) void {

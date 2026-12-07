@@ -17,8 +17,10 @@ pub fn adjust(o: *nanoui.WindowOptions, _: bool, h: f32) void {
     o.skip_taskbar = true;
     o.always_on_top = true;
     o.transparent = true;
-    // Linux: a theme.json's colors and font, or dark on a dark desktop.
-    o.theme = @import("linux_theme.zig").windowTheme();
+    // Linux: a theme.json's colors and font, or dark on a dark desktop;
+    // Nanosans unless the file names a font. Otherwise the view picks the
+    // system's theme in Nanosans (main.zig's `windowView`).
+    o.theme = if (@import("linux_theme.zig").windowTheme()) |t| @import("font.zig").themed(t) else null;
 }
 
 pub fn setup(_: *nanoui.App, w: *nanoui.Window, s: *view.Nanolight, _: f32) void {
