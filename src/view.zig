@@ -17,6 +17,8 @@ const row_window = @import("row_window.zig");
 const text = @import("text.zig");
 const settings_view = @import("settings_view.zig");
 const SettingsHost = @import("settings_host.zig").SettingsHost;
+const system = @import("system_commands.zig");
+const system_view = @import("system_view.zig");
 const carry = @import("carry.zig");
 const Row = results.Row;
 
@@ -34,6 +36,8 @@ pub const Host = struct {
     files: ?*const fn (ctx: *anyopaque, query: []const u8) void = null,
     /// Settings callbacks; without them, changes are not persisted.
     settings: ?*const SettingsHost = null,
+    /// Does a command of the computer's own (system_actions.zig).
+    system: ?*const fn (ctx: *anyopaque, id: system.Id) void = null,
     /// Monotonic millisecond clock for File search timers (defaults to UI time in tests).
     now_ms: ?*const fn (ctx: *anyopaque) i64 = null,
     /// Request a File search tick/redraw after `delay_ms` milliseconds.
@@ -123,6 +127,8 @@ pub const Nanolight = struct {
     fx_failed: bool = false,
     /// Settings, drawn in the panel in place of the rows.
     settings_ui: settings_view.Settings = .{},
+    /// "Restart?", asked in the panel in place of the rows (system_view.zig).
+    confirm: system_view.Confirm = .{},
     /// The last answer taken, by Return or Tab, which the next calculation
     /// can go on from (carry.zig). In memory only: it outlives hiding the
     /// panel, not quitting, and is never written.
@@ -140,6 +146,7 @@ pub const Nanolight = struct {
     pub fn dismiss(s: *Nanolight) void {
         s.file_search.dismiss();
         s.settings_ui.hide();
+        s.confirm.id = null;
     }
 
     /// Called as it is shown: always lands in Root search; blank after a positive
@@ -220,6 +227,7 @@ pub const Nanolight = struct {
     /// The panel's height for what it shows.
     pub fn height(s: *const Nanolight) f32 {
         if (s.settings_ui.open) return settings_view.height;
+        if (s.confirm.id != null) return system_view.height;
         return rows_height;
     }
 
@@ -257,6 +265,7 @@ pub const Nanolight = struct {
             return;
         };
         if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
+        if (s.confirm.id) |id| return system_view.panel(c, s, p, id);
         s.now_ms = s.currentTimeMs(c);
         if (s.file_search.open) {
             if (s.file_search.tick(s.now_ms)) s.scheduleFileSearch(null);
@@ -549,6 +558,10 @@ pub const Nanolight = struct {
                 ui.richText(c, pane.name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
                 ui.text(c, "System Settings", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
+            .system => {
+                ui.richText(c, system.all[r.app].name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
+                ui.text(c, "System", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            },
             .file => files_view.row(s, c, p, i, r),
             .settings => {
                 ui.text(c, "Nanoliter Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
@@ -561,7 +574,11 @@ pub const Nanolight = struct {
         }
         ui.spacer(c);
         if (i == s.sel) {
-            ui.text(c, "Open", .{ .size = 12, .weight = .medium, .color = p.sub });
+            const act = switch (r.kind) {
+                .system => "Run",
+                else => "Open",
+            };
+            ui.text(c, act, .{ .size = 12, .weight = .medium, .color = p.sub });
             font.kbd(c, "↩");
         } else if (i < 9) font.keysf(c, .{ .size = 12, .weight = .medium, .color = p.sub.alpha(0.5), .tabular = true }, "{s}{d}", .{ results.mod, i + 1 });
     }
@@ -586,6 +603,7 @@ pub const Nanolight = struct {
         const side: f32 = if (big) 34 else 26;
         const box = ui.div(c).size(side, side).rounded(if (big) 9 else 7).bg(p.tile).center();
         defer box.end();
+        if (r.kind == .system) return ui.icon(c, system.all[r.app].icon, .{ .size = 13, .weight = .medium, .color = p.text });
         ui.icon(c, switch (r.kind) {
             .calc => "plus.forwardslash.minus",
             .currency => "plus.forwardslash.minus",
@@ -673,6 +691,7 @@ pub const Nanolight = struct {
                 s.openSettings();
             },
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
+            .system => system_view.activate(s, system.all[r.app].id),
             .search_files => s.openFileSearch(),
         }
     }

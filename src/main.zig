@@ -67,9 +67,16 @@ pub const Live = struct {
             .rates = askRates,
             .files = if (mac) @import("files_live.zig").askFiles else null,
             .settings = &bind.box,
+            .system = systemCommand,
             .now_ms = nowMs,
             .schedule = schedule,
         };
+    }
+
+    /// A system command's row (system_actions.zig does it).
+    fn systemCommand(ctx: *anyopaque, id: @import("system_commands.zig").Id) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        @import("system_actions.zig").run(l.app.io, id);
     }
 
     fn nowMs(ctx: *anyopaque) i64 {
@@ -454,6 +461,7 @@ pub fn main(init: std.process.Init) !void {
     @import("files_live.zig").initFileSearch(&live);
     defer @import("files_live.zig").deinitFileSearch(&live);
     @import("settings_bind.zig").load(&s, kv, init.gpa);
+    @import("system_commands.zig").load(kv, init.gpa);
     s.reveal();
     // The rows first, so a snapshot is as tall as the panel.
     s.rebuild();

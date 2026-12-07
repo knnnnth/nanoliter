@@ -21,6 +21,7 @@ test {
     _ = @import("apps.zig");
     _ = @import("shortcut.zig");
     _ = @import("settings_panes.zig");
+    _ = @import("system_commands.zig");
     _ = @import("tests_prefs.zig");
     _ = @import("tests_files.zig");
     _ = @import("row_window.zig");
@@ -32,6 +33,7 @@ test {
     _ = @import("tests_units.zig");
     _ = @import("tests_carry.zig");
     _ = @import("tests_learn.zig");
+    _ = @import("tests_system.zig");
     switch (@import("builtin").os.tag) {
         .macos => {
             _ = @import("single_mac.zig");

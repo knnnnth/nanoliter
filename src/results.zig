@@ -11,6 +11,7 @@ const currency = @import("currency.zig");
 const units = @import("units.zig");
 const carry = @import("carry.zig");
 const panes = @import("settings_panes.zig");
+const system = @import("system_commands.zig");
 const mac = @import("builtin").os.tag == .macos;
 const Index = @import("apps.zig").Index;
 
@@ -30,6 +31,8 @@ pub const Kind = enum {
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
     pane,
+    /// A command of the computer's own (`Row.app` its place in system_commands.zig).
+    system,
     /// Explicit Search Files row under `Use "<text>" with…`, entering File search.
     search_files,
 
@@ -42,6 +45,7 @@ pub const Kind = enum {
             .file => "File",
             .settings => "Nanoliter",
             .pane => "System Settings",
+            .system => "System",
             .search_files => "File search",
         };
     }
@@ -55,6 +59,7 @@ pub const Kind = enum {
             .file => "Open",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
+            .system => "Run Command",
             .search_files => "Search Files",
         };
     }
@@ -155,23 +160,29 @@ pub const Results = struct {
         }
         var pane_rows: [max_panes]search.Ranked = undefined;
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
+        var sys_rows: [system.max_rows]search.Ranked = undefined;
+        const ns = if (settings) 0 else system.rank(query, &sys_rows);
         const heads: usize = @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
+            @as(usize, @intFromBool(ns > 0)) +
             @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(path_found > 0)) +
             @as(usize, @intFromBool(search_files));
         const limit = max_rows -| (heads -| 3);
         const fixed: usize = @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(search_files));
+        const first_sys: usize = @intFromBool(ns > 0);
         const first_pane: usize = @intFromBool(np > 0);
         const file_row: usize = @intFromBool(path_found > 0);
-        // Apps come first. Panes and Path completion each claim a row if present;
+        // Apps come first. System commands, panes, and Path completion each claim a row if present;
         // Search Files is always appended under `Use "<text>" with…`.
-        const app_count = @min(n, limit -| fixed -| first_pane -| file_row);
-        const pane_count = @min(np, limit -| fixed -| file_row -| app_count);
-        const count = @min(path_found, limit -| fixed -| app_count -| pane_count);
+        const app_count = @min(n, limit -| fixed -| first_sys -| first_pane -| file_row);
+        const sys_count = @min(ns, limit -| fixed -| first_pane -| file_row -| app_count);
+        const pane_count = @min(np, limit -| fixed -| file_row -| app_count -| sys_count);
+        const count = @min(path_found, limit -| fixed -| app_count -| sys_count -| pane_count);
         // An exact path leads, with its siblings under one Files head.
         if (is_path and found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
         };
         for (ranked[0..app_count]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
+        for (sys_rows[0..sys_count]) |x| r.push(.{ .kind = .system, .app = x.index, .match = x.match });
         // "settings" / "preferences": Nanoliter's own screen, right under
         // the apps: Return still opens System Settings, a key away from this.
         if (settings) r.push(.{ .kind = .settings });
@@ -234,6 +245,7 @@ pub const Results = struct {
             .file => "Files",
             .settings => "Nanoliter",
             .pane => "System Settings",
+            .system => "System",
             .search_files => r.use_head_buf[0..r.use_head_len],
         };
     }
