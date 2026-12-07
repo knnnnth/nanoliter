@@ -38,6 +38,8 @@ pub const Host = struct {
     settings: ?*const SettingsHost = null,
     /// Does a command of the computer's own (system_actions.zig).
     system: ?*const fn (ctx: *anyopaque, id: system.Id) void = null,
+    /// Starts or cancels the explicitly requested macOS network test.
+    speed_test: ?*const fn (ctx: *anyopaque, start: bool) void = null,
     /// Monotonic millisecond clock for File search timers (defaults to UI time in tests).
     now_ms: ?*const fn (ctx: *anyopaque) i64 = null,
     /// Request a File search tick/redraw after `delay_ms` milliseconds.
@@ -129,6 +131,12 @@ pub const Nanolight = struct {
     settings_ui: settings_view.Settings = .{},
     /// "Restart?", asked in the panel in place of the rows (system_view.zig).
     confirm: system_view.Confirm = .{},
+    /// Apple's speed test, started only when its result row is activated.
+    speed_status: @import("network_quality.zig").Status = .idle,
+    speed_metrics: ?@import("network_quality.zig").Metrics = null,
+    speed_failure: @import("network_quality.zig").Failure = .start_failed,
+    speed_copied_at: f64 = -10,
+    speed_ignore_return: bool = false,
     /// The last answer taken, by Return or Tab, which the next calculation
     /// can go on from (carry.zig). In memory only: it outlives hiding the
     /// panel, not quitting, and is never written.
@@ -144,6 +152,7 @@ pub const Nanolight = struct {
 
     /// Called when the panel hides or loses focus: File search never survives a dismiss.
     pub fn dismiss(s: *Nanolight) void {
+        s.dismissSpeedTest();
         s.file_search.dismiss();
         s.settings_ui.hide();
         s.confirm.id = null;
@@ -228,6 +237,7 @@ pub const Nanolight = struct {
     pub fn height(s: *const Nanolight) f32 {
         if (s.settings_ui.open) return settings_view.height;
         if (s.confirm.id != null) return system_view.height;
+        if (s.speed_status != .idle) return @import("network_quality_view.zig").height;
         return rows_height;
     }
 
@@ -266,12 +276,26 @@ pub const Nanolight = struct {
         };
         if (s.settings_ui.open) return s.settings_ui.inPanel(c, s, p);
         if (s.confirm.id) |id| return system_view.panel(c, s, p, id);
+        var dismissed_speed_test = false;
+        if (s.speed_status != .idle) {
+            @import("network_quality_view.zig").keys(s, c);
+            if (s.speed_status == .idle) {
+                // Escape belongs to the test: return to the same focused query,
+                // without letting it clear the query or hide the launcher.
+                dismissed_speed_test = true;
+            } else {
+                const h = s.follow(s.height());
+                const body = ui.div(c).column().wFull().h(h).clip();
+                defer body.end();
+                return @import("network_quality_view.zig").panel(c, s, p);
+            }
+        }
         s.now_ms = s.currentTimeMs(c);
         if (s.file_search.open) {
             if (s.file_search.tick(s.now_ms)) s.scheduleFileSearch(null);
             return files_view.fileSearchInPanel(s, c, p);
         }
-        s.drawRoot(c, p, true);
+        s.drawRoot(c, p, !dismissed_speed_test);
     }
 
     pub fn drawRoot(s: *Nanolight, c: *ui.Context, p: Palette, handle_keys: bool) void {
@@ -283,7 +307,8 @@ pub const Nanolight = struct {
         const submitted = s.header(c, p);
         s.rebuild();
         if (submitted) s.activate(c);
-        const h = s.follow(s.height());
+        const target_h = if (submitted and s.speed_status != .idle) rows_height else s.height();
+        const h = s.follow(target_h);
         if (s.file_search.open) return files_view.fileSearchBody(s, c, p, h - header_h);
         {
             const body = ui.div(c).column().wFull().h(h - header_h).clip();
@@ -562,6 +587,10 @@ pub const Nanolight = struct {
                 ui.richText(c, system.all[r.app].name, s.highlight(i, r, p), .{ .size = 13.5, .weight = .medium, .color = p.text.alpha(0.82) });
                 ui.text(c, "System", .{ .size = 12, .color = p.sub.alpha(0.8) });
             },
+            .speed_test => {
+                ui.text(c, "Internet Speed Test", .{ .size = 13.5, .weight = .medium, .color = p.text });
+                ui.text(c, "Download, upload & latency · uses internet data", .{ .size = 12, .color = p.sub.alpha(0.8) });
+            },
             .file => files_view.row(s, c, p, i, r),
             .settings => {
                 ui.text(c, "Nanoliter Settings", .{ .size = 13.5, .weight = .medium, .color = p.text });
@@ -575,6 +604,7 @@ pub const Nanolight = struct {
         ui.spacer(c);
         if (i == s.sel) {
             const act = switch (r.kind) {
+                .speed_test => "Run Speed Test",
                 .system => "Run",
                 else => "Open",
             };
@@ -607,6 +637,7 @@ pub const Nanolight = struct {
         ui.icon(c, switch (r.kind) {
             .calc => "plus.forwardslash.minus",
             .currency => "plus.forwardslash.minus",
+            .speed_test => "speedometer",
             .settings => "gearshape",
             .search_files => "doc.text.magnifyingglass",
             else => "app.dashed",
@@ -692,12 +723,61 @@ pub const Nanolight = struct {
             },
             .pane => s.go(@import("settings_panes.zig").urls[r.app]),
             .system => system_view.activate(s, system.all[r.app].id),
+            .speed_test => {
+                s.speed_ignore_return = c.input.key == .enter or for (c.input.ops) |op| {
+                    if (op == .command and op.command == .insert_newline) break true;
+                } else false;
+                c.animationFrame();
+                s.startSpeedTest();
+            },
             .search_files => s.openFileSearch(),
         }
     }
 
     pub fn openSettings(s: *Nanolight) void {
+        s.dismissSpeedTest();
         s.settings_ui.show();
+    }
+
+    /// Start the selected speed-test row, leaving the query unchanged.
+    pub fn startSpeedTest(s: *Nanolight) void {
+        if (s.speed_status == .running) return;
+        s.speed_metrics = null;
+        s.speed_failure = .start_failed;
+        s.speed_copied_at = -10;
+        s.speed_status = .running;
+        const host = s.host orelse {
+            s.speedTestFailed(.unavailable);
+            return;
+        };
+        const start = host.speed_test orelse {
+            s.speedTestFailed(.unavailable);
+            return;
+        };
+        start(host.ctx, true);
+    }
+
+    pub fn speedTestCompleted(s: *Nanolight, metrics: @import("network_quality.zig").Metrics) void {
+        if (s.speed_status != .running) return;
+        s.speed_metrics = metrics;
+        s.speed_status = .complete;
+    }
+
+    pub fn speedTestFailed(s: *Nanolight, failure: @import("network_quality.zig").Failure) void {
+        if (s.speed_status != .running) return;
+        s.speed_metrics = null;
+        s.speed_failure = failure;
+        s.speed_status = .failed;
+    }
+
+    pub fn dismissSpeedTest(s: *Nanolight) void {
+        if (s.speed_status == .idle) return;
+        s.speed_status = .idle;
+        s.speed_metrics = null;
+        s.speed_copied_at = -10;
+        s.speed_ignore_return = false;
+        s.query.focus();
+        if (s.host) |h| if (h.speed_test) |stop| stop(h.ctx, false);
     }
 
     fn go(s: *Nanolight, target: []const u8) void {

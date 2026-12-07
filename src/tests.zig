@@ -12,6 +12,7 @@ test {
     _ = @import("learn.zig");
     _ = @import("calc.zig");
     _ = @import("currency.zig");
+    _ = @import("network_quality.zig");
     _ = @import("units.zig");
     _ = @import("carry.zig");
     _ = @import("results.zig");
@@ -34,6 +35,7 @@ test {
     _ = @import("tests_carry.zig");
     _ = @import("tests_learn.zig");
     _ = @import("tests_system.zig");
+    _ = @import("tests_network_quality.zig");
     switch (@import("builtin").os.tag) {
         .macos => {
             _ = @import("single_mac.zig");

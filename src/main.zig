@@ -53,6 +53,8 @@ pub const Live = struct {
     /// A key of one's own, being recorded in Settings (recorder.zig).
     recorder: Recorder = .{},
     files: @import("files_live.zig").State = .{},
+    /// macOS's explicit, cancellable networkQuality run.
+    network: if (mac) @import("network_quality_live.zig").Runner else void = if (mac) .{} else {},
     tray: ?*nanoui.Tray = null,
     env: ?*const std.process.Environ.Map = null,
 
@@ -68,9 +70,17 @@ pub const Live = struct {
             .files = if (mac) @import("files_live.zig").askFiles else null,
             .settings = &bind.box,
             .system = systemCommand,
+            .speed_test = if (mac) speedTest else null,
             .now_ms = nowMs,
             .schedule = schedule,
         };
+    }
+
+    fn speedTest(ctx: *anyopaque, start: bool) void {
+        const l: *Live = @ptrCast(@alignCast(ctx));
+        if (comptime mac) {
+            if (start) l.network.start(l) else l.network.stop();
+        }
     }
 
     /// A system command's row (system_actions.zig does it).
@@ -458,6 +468,7 @@ pub fn main(init: std.process.Init) !void {
         .env = init.environ_map,
     };
     s.host = live.host();
+    defer if (mac) live.network.deinit();
     @import("files_live.zig").initFileSearch(&live);
     defer @import("files_live.zig").deinitFileSearch(&live);
     @import("settings_bind.zig").load(&s, kv, init.gpa);

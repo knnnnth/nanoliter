@@ -8,6 +8,7 @@ const search = @import("search.zig");
 const files = @import("files.zig");
 const calc = @import("calc.zig");
 const currency = @import("currency.zig");
+const network_quality = @import("network_quality.zig");
 const units = @import("units.zig");
 const carry = @import("carry.zig");
 const panes = @import("settings_panes.zig");
@@ -27,6 +28,8 @@ pub const Kind = enum {
     app,
     /// Path completion row (`/` or `~`) in Root search.
     file,
+    /// Apple's built-in network test, when explicitly requested on macOS.
+    speed_test,
     /// Nanoliter's own Settings, listed when the query asks for them.
     settings,
     /// A pane of System Settings (`Row.app` its place in settings_panes.zig).
@@ -43,6 +46,7 @@ pub const Kind = enum {
             .currency => "Currency",
             .app => "Application",
             .file => "File",
+            .speed_test => "Network",
             .settings => "Nanoliter",
             .pane => "System Settings",
             .system => "System",
@@ -57,6 +61,7 @@ pub const Kind = enum {
             .currency => "Copy Amount",
             .app => "Open Application",
             .file => "Open",
+            .speed_test => "Run Speed Test",
             .settings => "Open Settings",
             .pane => "Open in System Settings",
             .system => "Run Command",
@@ -144,6 +149,7 @@ pub const Results = struct {
         var ranked: [max_apps]search.Ranked = undefined;
         const n = search.rankApps(query, ix, boost, &ranked);
         const settings = isSettings(query);
+        const speed_test = network_quality.matchesOn(@import("builtin").os.tag, query);
         // Math and currency keep their answer and matching apps.
         if (r.n > 0 and (r.rows[0].kind == .calc or r.rows[0].kind == .currency)) {
             for (ranked[0..n]) |x| r.push(.{ .kind = .app, .app = x.index, .match = x.match });
@@ -162,12 +168,12 @@ pub const Results = struct {
         const np = if (settings) 0 else panes.rank(query, &pane_rows);
         var sys_rows: [system.max_rows]search.Ranked = undefined;
         const ns = if (settings) 0 else system.rank(query, &sys_rows);
-        const heads: usize = @as(usize, @intFromBool(n > 0)) + @as(usize, @intFromBool(np > 0)) +
-            @as(usize, @intFromBool(ns > 0)) +
+        const heads: usize = @as(usize, @intFromBool(speed_test)) + @as(usize, @intFromBool(n > 0)) +
+            @as(usize, @intFromBool(np > 0)) + @as(usize, @intFromBool(ns > 0)) +
             @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(path_found > 0)) +
             @as(usize, @intFromBool(search_files));
         const limit = max_rows -| (heads -| 3);
-        const fixed: usize = @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(search_files));
+        const fixed: usize = @as(usize, @intFromBool(speed_test)) + @as(usize, @intFromBool(settings)) + @as(usize, @intFromBool(search_files));
         const first_sys: usize = @intFromBool(ns > 0);
         const first_pane: usize = @intFromBool(np > 0);
         const file_row: usize = @intFromBool(path_found > 0);
@@ -177,6 +183,8 @@ pub const Results = struct {
         const sys_count = @min(ns, limit -| fixed -| first_pane -| file_row -| app_count);
         const pane_count = @min(np, limit -| fixed -| file_row -| app_count -| sys_count);
         const count = @min(path_found, limit -| fixed -| app_count -| sys_count -| pane_count);
+        // The explicit speed-test action leads its query, without running on type.
+        if (speed_test) r.push(.{ .kind = .speed_test });
         // An exact path leads, with its siblings under one Files head.
         if (is_path and found.exact) for (0..count) |i| {
             r.push(.{ .kind = .file, .file = @intCast(i), .match = found.entries[i].match });
@@ -243,6 +251,7 @@ pub const Results = struct {
             .calc, .currency => "Calculator",
             .app => if (r.suggested) "Suggestions" else "Applications",
             .file => "Files",
+            .speed_test => "Network",
             .settings => "Nanoliter",
             .pane => "System Settings",
             .system => "System",
