@@ -5,6 +5,7 @@
 //!   zig build test           its search, math, preferences and panel
 //!   zig build film           the walkthrough's renderer (tools/film.sh)
 //!   zig build promo          the promo's renderer (tools/promo.sh)
+//!   zig build bench          what a keystroke costs the matcher (ReleaseFast)
 const std = @import("std");
 
 pub fn build(b: *std.Build) void {
@@ -91,6 +92,15 @@ pub fn build(b: *std.Build) void {
         .imports = &.{.{ .name = "nanoui", .module = nanoui }},
     }) });
     b.step("promo", "Build the promo's renderer (zig-out/bin/nanoliter-promo)").dependOn(&b.addInstallArtifact(promo, .{}).step);
+
+    // What a keystroke costs the matcher (src/bench.zig), always ReleaseFast.
+    const bench = b.addExecutable(.{ .name = "nanoliter-bench", .root_module = b.createModule(.{
+        .root_source_file = b.path("src/bench.zig"),
+        .target = target,
+        .optimize = .ReleaseFast,
+        .imports = &.{.{ .name = "nanoui", .module = b.dependency("nanoui", .{ .target = target, .optimize = .ReleaseFast }).module("nanoui") }},
+    }) });
+    b.step("bench", "Time app ranking per keystroke (ReleaseFast)").dependOn(&b.addRunArtifact(bench).step);
 }
 
 /// Nanoliter as a Mac app: its program, its icon, and an Info.plist that

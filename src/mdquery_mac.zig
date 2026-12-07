@@ -570,6 +570,11 @@ fn harvestQuery(io: std.Io, mdq: MDQueryRef, query_text: []const u8, exclusions:
     const count: usize = @intCast(@min(raw_count, tier_max_candidates));
     const str_type = CFStringGetTypeID();
 
+    var ex_arena: std.heap.ArenaAllocator = .init(out.allocator);
+    defer ex_arena.deinit();
+    const ex = files.Exclusions.init(ex_arena.allocator(), exclusions) catch return;
+    const q_prepared: search.Query = .init(query_text);
+
     var path_buf: [files.max_path]u8 = undefined;
     for (0..count) |i| {
         const item = MDQueryGetResultAtIndex(mdq, @intCast(i)) orelse continue;
@@ -578,7 +583,7 @@ fn harvestQuery(io: std.Io, mdq: MDQueryRef, query_text: []const u8, exclusions:
         if (CFGetTypeID(attr) != str_type) continue;
         if (CFStringGetCString(attr, &path_buf, path_buf.len, kCFStringEncodingUTF8) == 0) continue;
         const path = std.mem.sliceTo(&path_buf, 0);
-        if (path.len == 0 or path[0] != '/' or files.excluded(path, exclusions)) continue;
+        if (path.len == 0 or path[0] != '/' or ex.has(path)) continue;
 
         var dup = false;
         for (out.entries[0..out.n]) |*e| {
@@ -591,7 +596,7 @@ fn harvestQuery(io: std.Io, mdq: MDQueryRef, query_text: []const u8, exclusions:
 
         // Spotlight also folds diacritics, which the ASCII matcher does not.
         // Keep those matches below the tiers it can score and highlight.
-        const m = search.scoreStrict(query_text, std.fs.path.basename(path)) orelse search.Match{ .score = 0 };
+        const m = search.scoreQueryStrict(q_prepared, std.fs.path.basename(path)) orelse search.Match{ .score = 0 };
         if (out.n == files.max_rows and m.score <= out.entries[out.n - 1].match.score) continue;
 
         const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch continue;

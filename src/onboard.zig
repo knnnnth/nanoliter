@@ -12,6 +12,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const motion = ui.motion;
 const panel = @import("view.zig");
+const motions = @import("motions.zig");
 const shortcut = @import("shortcut.zig");
 const results = @import("results.zig");
 const mac = @import("builtin").os.tag == .macos;
@@ -106,7 +107,7 @@ pub const Onboard = struct {
         if (c.shortcut(.{ .key = S.escape })) return o.finish(s, "");
         // A step's content comes in from the right, briefly.
         ui.key(c, @tagName(o.step));
-        const f = motion.frame(c, .{ .initial = .{ .opacity = 0, .x = 14 }, .transition = .{ .spring = panel.spring } });
+        const f = motions.enter(c, motions.step_in, motions.step_from);
         const page = ui.div(c).column().wFull().grow().motion(f);
         switch (o.step) {
             .key => o.keyStep(c, p, enter),
@@ -208,7 +209,7 @@ pub const Onboard = struct {
                 break :blk c.time;
             };
             // Both ticks show for a moment, then the last step.
-            if (c.time - at > 0.75) return o.next(c, .done);
+            if (c.time - at > motions.tick_hold) return o.next(c, .done);
             c.animationFrame();
         }
         const col = ui.div(c).column().wFull().pt(34).gap(18).itemsCenter();
@@ -244,7 +245,7 @@ pub const Onboard = struct {
     }
 
     fn cap(c: *ui.Context, p: Palette, str: []const u8, w: f32, lit: bool) void {
-        const t = motion.number(c, str, if (lit) 1 else 0, .{ .spring = .{ .stiffness = 600, .damping = 40 } });
+        const t = motion.number(c, str, if (lit) 1 else 0, .{ .spring = motions.cap_press });
         const d = ui.div(c).w(w).h(64).center().rounded(14).bg(p.tile.mix(p.text.alpha(0.22), t)).border(p.rim.mix(p.text.alpha(0.45), t))
             .shadow(.{ .color = .{ .a = 0.18 * (1 - t) }, .blur = 0, .y = 3 }).offset(0, 2 * t);
         defer d.end();
@@ -253,7 +254,10 @@ pub const Onboard = struct {
 
     fn tick(c: *ui.Context, p: Palette, str: []const u8, on: bool) void {
         const ok = c.theme.success;
-        const d = ui.div(c).row().gap(6).h(28).px(12).itemsCenter().roundedFull().bg(if (on) ok.alpha(0.16) else p.tile);
+        // Done, it pops in (motions.tick_pop): a new key, a new entrance.
+        ui.key(c, c.print("tick-{s}-{}", .{ str, on }));
+        const f = if (on) motions.enter(c, motions.tick_pop, motions.tick_from) else motion.Frame{};
+        const d = ui.div(c).row().gap(6).h(28).px(12).itemsCenter().roundedFull().bg(if (on) ok.alpha(0.16) else p.tile).motion(f);
         defer d.end();
         ui.icon(c, if (on) "checkmark.circle.fill" else "circle", .{ .size = 13, .color = if (on) ok else p.sub.alpha(0.6) });
         ui.text(c, str, .{ .size = 12.5, .weight = .medium, .color = if (on) p.text else p.sub });
@@ -273,8 +277,9 @@ pub const Onboard = struct {
             defer rows.end();
             for (examples, 0..) |e, i| {
                 ui.key(c, e.q);
-                const r = ui.div(c).row().wFull().h(40).px(12).gap(12).itemsCenter().rounded(10).control().hover(p.sel);
+                const r = ui.div(c).row().wFull().h(40).px(12).gap(12).itemsCenter().rounded(10).control();
                 defer r.end();
+                _ = r.bg(motion.hoverBlend(c, "row", r.hovered(), p.sel.alpha(0), p.sel));
                 if (r.clicked()) return o.finish(s, e.q);
                 const tile = ui.div(c).size(26, 26).rounded(7).bg(p.tile).center();
                 ui.icon(c, e.icon, .{ .size = 13, .weight = .medium, .color = p.text });
@@ -305,7 +310,11 @@ pub const Onboard = struct {
         const bar = ui.div(c).row().wFull().h(38).px(16).gap(8).itemsCenter();
         defer bar.end();
         const n: usize = @intFromEnum(o.step);
-        for (0..3) |i| ui.div(c).w(if (i == n) 16 else 6).h(6).roundedFull().bg(if (i == n) p.text.alpha(0.7) else p.sub.alpha(0.3)).end();
+        // The step's dot widens as its step comes in (motions.dots).
+        for (0..3) |i| {
+            const t = motions.amount(c, c.print("dot-{d}", .{i}), i == n, motions.dots);
+            ui.div(c).w(6 + 10 * t).h(6).roundedFull().bg(motion.effects.mix(p.sub.alpha(0.3), p.text.alpha(0.7), t)).end();
+        }
         ui.textf(c, .{ .size = 12, .color = p.sub.alpha(0.8), .tabular = true }, "  {d} of 3", .{n + 1});
         ui.spacer(c);
         const action: []const u8 = switch (o.step) {

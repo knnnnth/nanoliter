@@ -68,7 +68,7 @@ pub fn showOnLaunch(app: *nanoui.App, ctx: *anyopaque, func: *const fn (*anyopaq
     const nc = objc.msg(objc.Object, objc.class("NSNotificationCenter"), "defaultCenter", .{});
     const Hook = struct {
         fn launched(_: *nanoui.App, _: objc.Object) void {
-            nanoui.App.onMain(null, struct {
+            _ = nanoui.App.onMain(null, struct {
                 fn run(_: ?*anyopaque) callconv(.c) void {
                     if (launch_observer) |obs| {
                         launch_observer = null;

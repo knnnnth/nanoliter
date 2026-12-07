@@ -6,6 +6,7 @@ const nanoui = @import("nanoui");
 const ui = nanoui.ui;
 const motion = ui.motion;
 const view = @import("view.zig");
+const motions = @import("motions.zig");
 
 pub const width: f32 = 1280;
 pub const height: f32 = 720;
@@ -43,11 +44,8 @@ pub const Stage = struct {
             ui.text(c, "Nanolight", .{ .size = 64, .weight = .bold, .color = .white, .tracking = -1 });
             ui.text(c, "a launcher in Zig, drawn by nanoui", .{ .size = 22, .weight = .medium, .color = ui.Color.white.alpha(0.85) });
         }
-        if (motion.present(c, c.print("panel-{d}", .{d.s.shown}), d.shown, .{
-            .initial = .{ .opacity = 0, .y = -12, .scale = 0.97 },
-            .exit = .{ .opacity = 0, .scale = 0.98 },
-            .transition = .{ .spring = view.spring },
-        })) |f| {
+        // The app's own showing (motions.panel_show) and going (panel_hide).
+        if (motion.present(c, c.print("panel-{d}", .{d.s.shown}), d.shown, panelMotion(d.shown))) |f| {
             const p = ui.div(c).absolute().offset(d.panel_x, d.panel_y).motion(f);
             defer p.end();
             d.s.panel(c);
@@ -101,6 +99,13 @@ pub const Stage = struct {
             ui.text(c, "·", .{ .size = 14, .color = ui.Color.white.alpha(0.5) });
             ui.text(c, "⌘Space", .{ .size = 14, .weight = .semibold, .color = ui.Color.white.alpha(0.85) });
         }
+    }
+
+    /// In by `panel_show`; once hidden, out by `panel_hide`.
+    fn panelMotion(shown: bool) motion.Motion {
+        var m = if (shown) motions.panel_show.animate(motions.panel_from, .{}) else motions.panel_hide.animate(motions.panel_from, .{});
+        m.exit = motions.panel_to;
+        return m;
     }
 
     fn desktop(d: *Stage, c: *ui.Context) void {

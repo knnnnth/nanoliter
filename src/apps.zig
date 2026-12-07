@@ -1,9 +1,11 @@
-//! The apps Nanolight finds: on the Mac every `.app` in the usual folders
+//! The apps Nanoliter finds: on the Mac every `.app` in the usual folders
 //! (and one folder down, for Utilities and suites), named without `.app`;
 //! on Linux the desktop entries (apps_linux.zig), on Windows the Start
 //! menu's shortcuts (apps_win.zig). Sorted and without duplicates. How often each was opened is kept in the
 //! app's defaults and lifts it in the ranking. Icons are asked of the
-//! system only for the rows on screen, and kept.
+//! system only for the rows on screen, and kept, a rescan keeping those of
+//! the apps still there. What a scan looked at is kept with it (`Seen`):
+//! the panel, opening, scans again only when that changed.
 const std = @import("std");
 const builtin = @import("builtin");
 const nanoui = @import("nanoui");
@@ -17,6 +19,9 @@ pub const App = struct {
     folder: []const u8,
     /// Mandarin reading as ASCII (scan time), for Latin queries.
     pinyin: []const u8 = "",
+    /// The file it is (scan time): a rescan takes the name and icon of an
+    /// app still the same file, not of one reinstalled at its path.
+    inode: std.Io.File.INode = 0,
 };
 
 /// Where apps are, in the order a name is first taken from.
@@ -35,12 +40,61 @@ pub const default_starters: []const []const u8 = switch (builtin.os.tag) {
 
 /// Finds this machine's apps.
 pub fn scanSystem(ix: *Index, io: std.Io, env: *const std.process.Environ.Map) void {
+    collect(ix, io, env, null);
+    ix.sort();
+}
+
+/// `scanSystem`'s apps, unsorted (a caller adding more sorts once). The
+/// names `prior` has for the same files are taken from it, not asked again.
+pub fn collect(ix: *Index, io: std.Io, env: *const std.process.Environ.Map, prior: ?*const Index) void {
     switch (builtin.os.tag) {
-        .macos => return ix.scan(io, env.get("HOME")),
+        .macos => return ix.scanFrom(io, env.get("HOME"), prior),
         .windows => @import("apps_win.zig").scan(ix, io, env),
         else => @import("apps_linux.zig").scan(ix, io),
     }
-    ix.sort();
+    // Every name read again.
+    ix.seen.named = now(io);
+}
+
+/// What a scan looked at: each folder it listed and file it read, as it
+/// was (date, size, inode; none if it wasn't there), noted before it was
+/// read. Finding them all as they were (`Index.stale`), a scan would find
+/// the same rows: a folder's date changes as an entry is added, removed or
+/// renamed in it, a file's as it is written. It can't tell what the system
+/// answers without a file read here (an app's localized name, after a
+/// language change or an update inside its bundle), nor a change within
+/// the file system clock's tick of the look: `Index.due` asks for a full
+/// scan for those, every few minutes.
+pub const Seen = struct {
+    marks: std.ArrayList(Mark) = .empty,
+    paths: std.ArrayList(u8) = .empty,
+    /// When every name was last asked of the system (`now`).
+    named: i96 = 0,
+
+    const Mark = struct { at: u32, len: u32, stamp: ?Stamp };
+
+    fn path(seen: *const Seen, m: Mark) []const u8 {
+        return seen.paths.items[m.at..][0..m.len];
+    }
+
+    fn deinit(seen: *Seen, gpa: std.mem.Allocator) void {
+        seen.marks.deinit(gpa);
+        seen.paths.deinit(gpa);
+    }
+};
+
+const Stamp = struct { mtime: i96, size: u64, inode: std.Io.File.INode };
+
+fn stampOf(io: std.Io, path: []const u8) ?Stamp {
+    const st = std.Io.Dir.cwd().statFile(io, path, .{}) catch return null;
+    return .{ .mtime = st.mtime.nanoseconds, .size = st.size, .inode = st.inode };
+}
+
+/// A full scan's age at which `Index.due` asks for another.
+pub const recheck_ns: i96 = 5 * std.time.ns_per_min;
+
+fn now(io: std.Io) i96 {
+    return std.Io.Timestamp.now(io, .awake).nanoseconds;
 }
 
 /// An address for the browser or the system (a pane of System Settings),
@@ -73,6 +127,7 @@ pub const Index = struct {
     icons: std.AutoHashMapUnmanaged(u32, ?Icon) = .empty,
     /// Listed with an empty query before anything was opened.
     starters: []const []const u8 = default_starters,
+    seen: Seen = .{},
 
     pub fn init(gpa: std.mem.Allocator) Index {
         return .{ .gpa = gpa, .arena = .init(gpa) };
@@ -85,7 +140,53 @@ pub const Index = struct {
         ix.apps.deinit(ix.gpa);
         ix.names.deinit(ix.gpa);
         ix.launches.deinit(ix.gpa);
+        ix.seen.deinit(ix.gpa);
         ix.arena.deinit();
+    }
+
+    /// Notes `path` as it is now, before a scan lists or reads it (`Seen`).
+    pub fn saw(ix: *Index, io: std.Io, path: []const u8) void {
+        const seen = &ix.seen;
+        const at = seen.paths.items.len;
+        seen.paths.appendSlice(ix.gpa, path) catch return;
+        seen.marks.append(ix.gpa, .{ .at = @intCast(at), .len = @intCast(path.len), .stamp = stampOf(io, path) }) catch
+            seen.paths.shrinkRetainingCapacity(at);
+    }
+
+    /// Whether a scan now could find other rows than the one that made
+    /// this index: what it looked at changed, or it looked at nothing.
+    pub fn stale(ix: *const Index, io: std.Io) bool {
+        if (ix.seen.marks.items.len == 0) return true;
+        for (ix.seen.marks.items) |m| {
+            if (!std.meta.eql(m.stamp, stampOf(io, ix.seen.path(m)))) return true;
+        }
+        return false;
+    }
+
+    /// Whether the names were last asked of the system `recheck_ns` ago or
+    /// more: time for a full scan, for what `stale` can't tell.
+    pub fn due(ix: *const Index, io: std.Io) bool {
+        return now(io) - ix.seen.named >= recheck_ns;
+    }
+
+    /// After a rescan that found the same rows (`same`): its look kept in
+    /// place of this index's own.
+    pub fn took(ix: *Index, fresh: *Index) void {
+        std.mem.swap(Seen, &ix.seen, &fresh.seen);
+    }
+
+    /// Takes `old`'s icons for the apps this index has too, the same files
+    /// at the same paths: a rescan draws none of them again. `old` is
+    /// deinit'd after.
+    pub fn keepIcons(ix: *Index, old: *Index) void {
+        var it = old.icons.iterator();
+        while (it.next()) |e| {
+            const was = old.apps.items[e.key_ptr.*];
+            const i = ix.findPath(was.path) orelse continue;
+            if (ix.apps.items[i].inode != was.inode or ix.icons.contains(i)) continue;
+            ix.icons.put(ix.gpa, i, e.value_ptr.*) catch continue;
+            e.value_ptr.* = null;
+        }
     }
 
     /// Adds an app unless one of its name is there already, its folder
@@ -106,32 +207,45 @@ pub const Index = struct {
 
     /// Finds the apps on this machine; `home` adds ~/Applications.
     pub fn scan(ix: *Index, io: std.Io, home: ?[]const u8) void {
+        ix.scanFrom(io, home, null);
+        ix.sort();
+    }
+
+    fn scanFrom(ix: *Index, io: std.Io, home: ?[]const u8, prior: ?*const Index) void {
         for (roots) |r| ix.scanDir(io, r, 1);
         ix.add("Finder", "/System/Library/CoreServices/Finder.app") catch {};
         if (home) |h| {
             var buf: [512]u8 = undefined;
             if (std.fmt.bufPrint(&buf, "{s}/Applications", .{h})) |p| ix.scanDir(io, p, 1) else |_| {}
         }
-        ix.sort();
-        ix.localize();
+        ix.localize(prior);
+        ix.seen.named = if (prior) |p| p.seen.named else now(io);
     }
 
-    /// Localized display names and pinyin keys for search (macOS only).
-    pub fn localize(ix: *Index) void {
+    /// Localized display names and pinyin keys for search (macOS only),
+    /// taken from `prior` for an app it has as the same file. Unsorted.
+    pub fn localize(ix: *Index, prior: ?*const Index) void {
         if (!mac) return;
         const text = @import("text.zig");
         const a = ix.arena.allocator();
-        for (ix.apps.items) |*app| {
+        for (ix.apps.items, ix.names.items) |*app, *name| {
             if (!wantsLocalizedDisplayName(app.path)) continue;
+            defer name.* = app.name;
+            if (prior) |p| if (p.findPath(app.path)) |i| if (p.apps.items[i].inode == app.inode) {
+                const was = p.apps.items[i];
+                app.name = a.dupe(u8, was.name) catch app.name;
+                app.pinyin = a.dupe(u8, was.pinyin) catch "";
+                continue;
+            };
             if (displayNameInto(a, app.path)) |loc| {
                 if (!std.ascii.eqlIgnoreCase(loc, app.name)) app.name = loc;
             }
             if (text.hasCjk(app.name)) app.pinyin = pinyinKey(a, app.name) orelse "";
         }
-        ix.sort();
     }
 
     fn scanDir(ix: *Index, io: std.Io, dir_path: []const u8, depth: u8) void {
+        ix.saw(io, dir_path);
         var dir = std.Io.Dir.cwd().openDir(io, dir_path, .{ .iterate = true }) catch return;
         defer dir.close(io);
         var it = dir.iterate();
@@ -140,7 +254,9 @@ pub const Index = struct {
             if (e.name.len == 0 or e.name[0] == '.') continue;
             const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ dir_path, e.name }) catch continue;
             if (std.mem.endsWith(u8, e.name, ".app")) {
+                const n = ix.apps.items.len;
                 ix.add(e.name[0 .. e.name.len - 4], full) catch return;
+                if (ix.apps.items.len > n) ix.apps.items[n].inode = e.inode;
             } else if (depth > 0 and e.kind == .directory) {
                 // The callee formats into its own buffer: copy the path first.
                 var sub: [1024]u8 = undefined;
@@ -150,11 +266,22 @@ pub const Index = struct {
         }
     }
 
-    /// Alphabetical, case-insensitive; names and counts kept in step.
+    /// Alphabetical, case-insensitive; names and counts kept in step. Two
+    /// of a name (Siri.app and "Siri AI.app" are both "Siri") go by their
+    /// files' names, then paths.
     pub fn sort(ix: *Index) void {
         const Ctx = struct {
             pub fn lessThan(_: @This(), a: App, b: App) bool {
-                return std.ascii.lessThanIgnoreCase(a.name, b.name);
+                const fs = std.fs.path;
+                return switch (std.ascii.orderIgnoreCase(a.name, b.name)) {
+                    .lt => true,
+                    .gt => false,
+                    .eq => switch (std.ascii.orderIgnoreCase(fs.stem(fs.basename(a.path)), fs.stem(fs.basename(b.path)))) {
+                        .lt => true,
+                        .gt => false,
+                        .eq => std.mem.lessThan(u8, a.path, b.path),
+                    },
+                };
             }
         };
         std.sort.pdq(App, ix.apps.items, Ctx{}, Ctx.lessThan);
@@ -430,4 +557,116 @@ test "launch counts use nanoliter.launches and ignore nanolight.launches" {
     ix.launches.items[i] = 0;
     ix.load(store);
     try t.expectEqual(@as(u16, 1), ix.launches.items[i]);
+}
+
+test "a look at what the scan read tells no change from an app installed (#15)" {
+    const t = std.testing;
+    var tmp = t.tmpDir(.{});
+    defer tmp.cleanup();
+    try tmp.dir.createDirPath(t.io, "Applications/Alpha.app");
+    try tmp.dir.createDirPath(t.io, "Applications/Utilities/Beta.app");
+    var buf: [128]u8 = undefined;
+    const home = try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}", .{tmp.sub_path});
+    var ix: Index = .init(t.allocator);
+    defer ix.deinit();
+    ix.scan(t.io, home);
+    try t.expect(!ix.stale(t.io));
+    // Inside a bundle: nothing the scan reads.
+    try tmp.dir.createDirPath(t.io, "Applications/Alpha.app/Contents");
+    try t.expect(!ix.stale(t.io));
+    // An app a folder down.
+    try tmp.dir.createDirPath(t.io, "Applications/Utilities/Gamma.app");
+    try t.expect(ix.stale(t.io));
+    var again: Index = .init(t.allocator);
+    defer again.deinit();
+    again.scan(t.io, home);
+    try t.expect(!again.stale(t.io));
+    try t.expect(again.find("Gamma") != null);
+    // A file read, written in place; a folder that wasn't there.
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "note.txt", .data = "alpha\n" });
+    var files: Index = .init(t.allocator);
+    defer files.deinit();
+    try t.expect(files.stale(t.io));
+    files.saw(t.io, try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/note.txt", .{tmp.sub_path}));
+    try t.expect(!files.stale(t.io));
+    try tmp.dir.writeFile(t.io, .{ .sub_path = "note.txt", .data = "alpha longer\n" });
+    try t.expect(files.stale(t.io));
+    var none: Index = .init(t.allocator);
+    defer none.deinit();
+    none.saw(t.io, try std.fmt.bufPrint(&buf, ".zig-cache/tmp/{s}/Later", .{tmp.sub_path}));
+    try t.expect(!none.stale(t.io));
+    try tmp.dir.createDirPath(t.io, "Later");
+    try t.expect(none.stale(t.io));
+    // A full scan is due only a while after the names were asked.
+    try t.expect(!ix.due(t.io));
+    ix.seen.named -= recheck_ns;
+    try t.expect(ix.due(t.io));
+    // A rescan finding the same rows keeps its look.
+    ix.took(&again);
+    try t.expect(!ix.stale(t.io) and !ix.due(t.io));
+}
+
+test "two apps of one name keep their files' order, however they were found" {
+    const t = std.testing;
+    for ([_]bool{ false, true }) |flip| {
+        var ix: Index = .init(t.allocator);
+        defer ix.deinit();
+        const files = [2][]const u8{ "/System/Applications/Siri AI.app", "/System/Applications/Siri.app" };
+        for (0..2) |k| try ix.addIn(if (k == 0) "Siri" else "Siri AI", files[if (flip) 1 - k else k], "Applications");
+        for (ix.apps.items, ix.names.items) |*a, *n| {
+            a.name = "Siri";
+            n.* = "Siri";
+        }
+        ix.sort();
+        try t.expectEqualStrings("/System/Applications/Siri.app", ix.apps.items[0].path);
+    }
+}
+
+test "a rescan keeps the names and icons of the apps still the same files" {
+    const t = std.testing;
+    var old: Index = .init(t.allocator);
+    defer old.deinit();
+    try old.add("Notes", "/Applications/Notes.app");
+    try old.add("Safari", "/Applications/Safari.app");
+    try old.add("Mail", "/Applications/Mail.app");
+    old.apps.items[2].inode = 5;
+    for (0..3) |i| try old.icons.put(t.allocator, @intCast(i), .{ .png = try t.allocator.dupe(u8, old.apps.items[i].name) });
+    var fresh: Index = .init(t.allocator);
+    defer fresh.deinit();
+    try fresh.add("Calendar", "/Applications/Calendar.app");
+    try fresh.add("Mail", "/Applications/Mail.app");
+    try fresh.add("Safari", "/Applications/Safari.app");
+    fresh.apps.items[1].inode = 6;
+    fresh.keepIcons(&old);
+    // Safari's, at its new place; Mail is another file now, Notes is gone.
+    try t.expectEqual(@as(u32, 1), fresh.icons.count());
+    try t.expectEqualStrings("Safari", fresh.icons.get(2).?.?.png);
+    try t.expect(old.icons.get(1).? == null);
+
+    // The names: those the system gave the same files, not asked again.
+    if (!mac) return;
+    var sys: Index = .init(t.allocator);
+    defer sys.deinit();
+    sys.scan(t.io, null);
+    const i = for (sys.apps.items, 0..) |a, i| {
+        if (std.mem.startsWith(u8, a.path, "/System/Applications/")) break i;
+    } else return error.SkipZigTest;
+    const path = sys.apps.items[i].path;
+    sys.apps.items[i].name = "Kept Name";
+    sys.apps.items[i].pinyin = "kept";
+    var again: Index = .init(t.allocator);
+    defer again.deinit();
+    again.scanFrom(t.io, null, &sys);
+    again.sort();
+    const j = again.findPath(path).?;
+    try t.expectEqualStrings("Kept Name", again.apps.items[j].name);
+    try t.expectEqualStrings("Kept Name", again.names.items[j]);
+    try t.expectEqualStrings("kept", again.apps.items[j].pinyin);
+    // Another file at that path: asked again.
+    sys.apps.items[i].inode +%= 1;
+    var asked: Index = .init(t.allocator);
+    defer asked.deinit();
+    asked.scanFrom(t.io, null, &sys);
+    asked.sort();
+    try t.expect(!std.mem.eql(u8, "Kept Name", asked.apps.items[asked.findPath(path).?].name));
 }

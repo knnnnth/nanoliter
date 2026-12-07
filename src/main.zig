@@ -169,6 +169,7 @@ pub const Live = struct {
         if (l.recorder.active()) record(l, false);
         l.through.stop();
         if (w.isVisible()) panel.hide(w) else panel.hidden();
+        l.scheduleRecheck();
     }
 
     fn hide(ctx: *anyopaque) void {
@@ -176,6 +177,19 @@ pub const Live = struct {
         l.s.dismiss();
         l.through.stop();
         if (l.window) |w| panel.hide(w) else panel.hidden();
+        l.scheduleRecheck();
+    }
+
+    /// Every few minutes a full look at the apps once the panel is away, for
+    /// what folder timestamps can't tell (localized name or bundle rename).
+    fn scheduleRecheck(l: *Live) void {
+        if (!l.app.flags.hidden and l.s.index.due(l.app.io)) nanoui.App.after(1000, l, recheck);
+    }
+
+    fn recheck(ctx: ?*anyopaque) callconv(.c) void {
+        const l: *Live = @ptrCast(@alignCast(ctx.?));
+        if (l.window) |w| if (w.isVisible()) return;
+        l.rescanApps(null);
     }
 
     /// The window (or the Mac's glass under the panel) to its height.
@@ -186,15 +200,24 @@ pub const Live = struct {
         if (l.window) |w| panel.resize(w, h);
     }
 
-    /// As the panel opens: pick up apps installed or removed since launch
-    /// without discarding cached icons when nothing changed.
+    /// As the panel opens: only rescan when a watched folder/file changed.
     fn refreshApps(l: *Live) void {
+        if (!l.s.index.stale(l.app.io)) return;
+        l.rescanApps(l.s.index);
+    }
+
+    fn rescanApps(l: *Live, prior: ?*const Index) void {
         const env = l.env orelse return;
         var fresh: Index = .init(l.app.gpa);
-        apps.scanSystem(&fresh, l.app.io, env);
+        apps.collect(&fresh, l.app.io, env, prior);
         fresh.sort();
         fresh.load(l.kv);
-        if (l.s.index.same(&fresh)) return fresh.deinit();
+        if (l.s.index.same(&fresh)) {
+            l.s.index.took(&fresh);
+            fresh.deinit();
+            return;
+        }
+        fresh.keepIcons(l.s.index);
         l.s.index.deinit();
         l.s.index.* = fresh;
         l.s.built = 1;
@@ -209,7 +232,9 @@ pub const Live = struct {
         if (showing) {
             l.s.dismiss();
             l.through.stop();
-            return panel.hide(w);
+            panel.hide(w);
+            l.scheduleRecheck();
+            return;
         }
         // Freed a key in System Settings, quit a launcher: look again.
         if (l.o.active) l.o.refresh();
@@ -402,7 +427,6 @@ pub fn main(init: std.process.Init) !void {
     var index: Index = .init(init.gpa);
     defer index.deinit();
     apps.scanSystem(&index, init.io, init.environ_map);
-    index.sort();
     const kv = nanoui.kv.standard();
     index.load(kv);
     var o: Onboard = .{};

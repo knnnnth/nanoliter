@@ -44,6 +44,7 @@ pub fn scan(ix: *Index, io: std.Io) void {
 }
 
 fn scanDir(ix: *Index, io: std.Io, path: []const u8, depth: u8) void {
+    ix.saw(io, path);
     var dir = std.Io.Dir.cwd().openDir(io, path, .{ .iterate = true }) catch return;
     defer dir.close(io);
     var it = dir.iterate();
@@ -52,6 +53,8 @@ fn scanDir(ix: *Index, io: std.Io, path: []const u8, depth: u8) void {
         const full = std.fmt.bufPrint(&buf, "{s}/{s}", .{ path, e.name }) catch continue;
         if (std.mem.endsWith(u8, e.name, ".desktop")) {
             var text: [16 * 1024]u8 = undefined;
+            // Read, so noted (`Index.saw`): an entry edited in place.
+            ix.saw(io, full);
             const bytes = dir.readFile(io, e.name, &text) catch continue;
             const entry = parse(bytes);
             if (!entry.shown()) continue;

@@ -33,15 +33,19 @@ pub fn decodeAt(s: []const u8, i: usize) ?struct { cp: u21, len: usize } {
 }
 
 /// Case-insensitive prefix on whole codepoints (ASCII letters folded).
+/// ASCII on both sides is compared a byte at a time, the rest decoded, and
+/// nothing past the needle's length is read (a scan along a name calls this
+/// at every code point).
 pub fn utf8StartsWithFold(hay: []const u8, needle: []const u8) bool {
-    if (!hasNonAscii(hay) and !hasNonAscii(needle)) {
-        if (needle.len > hay.len) return false;
-        for (needle, 0..) |ch, j| if (fold(ch) != fold(hay[j])) return false;
-        return true;
-    }
     var hi: usize = 0;
     var ni: usize = 0;
     while (ni < needle.len) {
+        if (hi < hay.len and hay[hi] < 0x80 and needle[ni] < 0x80) {
+            if (fold(hay[hi]) != fold(needle[ni])) return false;
+            hi += 1;
+            ni += 1;
+            continue;
+        }
         const h = decodeAt(hay, hi) orelse return false;
         const n = decodeAt(needle, ni) orelse return false;
         if (fold(h.cp) != fold(n.cp)) return false;
